@@ -1,0 +1,101 @@
+id           = "rozukke/jira"
+name         = "Jira"
+version      = "0.1.0"
+plugin_api   = 48
+author       = "rozukke"
+license      = "MIT"
+icon         = "layout-kanban"
+description  = "Manage your assigned Jira tickets in list or Kanban board view via jira-cli."
+tags         = ["productivity", "development", "bar", "panel", "service"]
+dependencies = ["jira"]
+
+[[setting]]
+key             = "jira_bin"
+type            = "string"
+label_key       = "settings.jira_bin.label"
+description_key = "settings.jira_bin.description"
+default         = "jira"
+
+[[setting]]
+key             = "jql"
+type            = "string"
+label_key       = "settings.jql.label"
+description_key = "settings.jql.description"
+default         = "project IS NOT EMPTY AND assignee = currentUser()"
+
+[[setting]]
+key             = "board_columns"
+type            = "string_list"
+label_key       = "settings.board_columns.label"
+description_key = "settings.board_columns.description"
+default         = ["To Do", "In Progress", "In Review", "Done"]
+
+[[setting]]
+key             = "done_columns"
+type            = "string_list"
+label_key       = "settings.done_columns.label"
+description_key = "settings.done_columns.description"
+default         = ["Done", "Closed", "Resolved", "Cancelled"]
+
+[[setting]]
+key             = "default_view"
+type            = "select"
+label_key       = "settings.default_view.label"
+description_key = "settings.default_view.description"
+default         = "board"
+options = [
+  { value = "board", label_key = "settings.default_view.options.board" },
+  { value = "list", label_key = "settings.default_view.options.list" },
+]
+
+[[setting]]
+key             = "default_issue_type"
+type            = "string"
+label_key       = "settings.default_issue_type.label"
+description_key = "settings.default_issue_type.description"
+default         = "Task"
+
+[[setting]]
+key             = "create_custom_fields"
+type            = "string_map"
+label_key       = "settings.create_custom_fields.label"
+description_key = "settings.create_custom_fields.description"
+default         = {}
+
+[[setting]]
+key             = "max_results"
+type            = "int"
+label_key       = "settings.max_results.label"
+description_key = "settings.max_results.description"
+default         = 50
+min             = 5
+max             = 100
+step            = 5
+
+[[setting]]
+key             = "refresh_interval"
+type            = "int"
+label_key       = "settings.refresh_interval.label"
+description_key = "settings.refresh_interval.description"
+default         = 120
+min             = 15
+max             = 3600
+step            = 15
+
+[[service]]
+id    = "sync"
+entry = "service.luau"
+
+[[widget]]
+id    = "counter"
+entry = "widget.luau"
+
+[[panel]]
+id              = "main"
+entry           = "panel.luau"
+width           = 1280
+height          = 660
+placement       = "floating"
+position        = "center"
+open_near_click = false
+keyboard_focus  = "on_demand"

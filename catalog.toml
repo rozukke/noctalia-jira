@@ -1,0 +1,12 @@
+[[plugin]]
+id           = "rozukke/jira"
+name         = "Jira"
+version      = "0.1.0"
+author       = "rozukke"
+license      = "MIT"
+icon         = "layout-kanban"
+description  = "Manage your assigned Jira tickets in list or Kanban board view via jira-cli."
+deprecated   = false
+plugin_api   = 48
+tags         = ["productivity", "development", "bar", "panel", "service"]
+dependencies = ["jira"]
