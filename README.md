@@ -1,12 +1,5 @@
 # noctalia-jira
 
-<a href="https://0rwx.com">
-  <picture>
-    <source srcset="./assets/AI-X-dark.svg" media="(prefers-color-scheme: dark)">
-    <img src="./assets/AI-X-light.svg" alt="AI:X" height="32">
-  </picture>
-</a>
-
 A [Noctalia](https://noctalia.dev) plugin source shipping `rozukke/jira`: a bar widget, background sync service, and floating Kanban/list panel for managing assigned Jira tickets via [`jira-cli`](https://github.com/ankitpokhrel/jira-cli).
 
 See [`jira/README.md`](jira/README.md) for plugin usage, requirements, and settings.
@@ -63,3 +56,11 @@ curl -O https://raw.githubusercontent.com/noctalia-dev/official-plugins/main/noc
 
 The only thing I want to do less than writing Jira tickets is spending many hours optimising the act
 of writing Jira tickets, and hence, I did not. Thank you Chappy!
+
+<a href="https://0rwx.com">
+  <picture>
+    <source srcset="./assets/AI-X-dark.svg" media="(prefers-color-scheme: dark)">
+    <img src="./assets/AI-X-light.svg" alt="AI:X" height="48">
+  </picture>
+</a>
+
