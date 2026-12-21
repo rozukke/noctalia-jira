@@ -1,5 +1,7 @@
 # noctalia-jira
 
+[![AI:X EXECUTE](https://img.shields.io/badge/AI-EXECUTE-grey?style=flat&logoSize=auto&labelColor=13171f)](https://0rwx.com)
+
 A [Noctalia](https://noctalia.dev) plugin source shipping `rozukke/jira`: a bar widget, background sync service, and floating Kanban/list panel for managing assigned Jira tickets via [`jira-cli`](https://github.com/ankitpokhrel/jira-cli).
 
 See [`jira/README.md`](jira/README.md) for plugin usage, requirements, and settings.
@@ -51,3 +53,8 @@ Optional editor type definitions for `luau-lsp`:
 ```sh
 curl -O https://raw.githubusercontent.com/noctalia-dev/official-plugins/main/noctalia.d.luau
 ```
+
+## AI disclaimer
+
+The only thing I want to do less than writing Jira tickets is spending many hours optimising the act
+of writing Jira tickets, and hence, I did not. Thank you Chappy!
