@@ -1,6 +1,11 @@
 # noctalia-jira
 
-[![AI:X EXECUTE](https://img.shields.io/badge/AI-EXECUTE-grey?style=flat&logoSize=auto&labelColor=13171f)](https://0rwx.com)
+<a href="https://0rwx.com">
+  <picture>
+    <source srcset="./assets/AI-X-dark.svg" media="(prefers-color-scheme: dark)">
+    <img src="./assets/AI-X-light.svg" alt="AI:X" height="32">
+  </picture>
+</a>
 
 A [Noctalia](https://noctalia.dev) plugin source shipping `rozukke/jira`: a bar widget, background sync service, and floating Kanban/list panel for managing assigned Jira tickets via [`jira-cli`](https://github.com/ankitpokhrel/jira-cli).
 
