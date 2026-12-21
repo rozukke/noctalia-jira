@@ -9,7 +9,8 @@ local lastFetchMs = 0
 local prefs = Prefs.load()
 local showDoneList = prefs.show_done_list == true
 local showDoneBoard = prefs.show_done_board == true
-local selectedSprint = type(prefs.sprint_id) == "string" and prefs.sprint_id or nil
+local selectedSprint = (type(prefs.sprint_id) == "string" and string.match(prefs.sprint_id, "^%d+$")) and prefs.sprint_id or nil
+local userPickedAll = false
 
 noctalia.state.set("show_done_list", showDoneList)
 noctalia.state.set("show_done_board", showDoneBoard)
@@ -27,13 +28,13 @@ local function updateLoading()
 end
 
 local function resolveSelectedSprint(sprints)
-  if selectedSprint == "ALL" then
+  if userPickedAll and selectedSprint == "ALL" then
     return "ALL"
   end
 
-  if type(selectedSprint) == "string" and selectedSprint ~= "" then
+  if type(selectedSprint) == "string" and string.match(selectedSprint, "^%d+$") then
     for _, s in ipairs(sprints) do
-      if s.id == selectedSprint then
+      if s.id == selectedSprint and s.state ~= "closed" then
         return selectedSprint
       end
     end
@@ -43,6 +44,15 @@ local function resolveSelectedSprint(sprints)
   for _, s in ipairs(sprints) do
     if s.state == "active" then
       return s.id
+    end
+  end
+
+  -- Keep a previously selected closed sprint if no active sprint exists.
+  if type(selectedSprint) == "string" and string.match(selectedSprint, "^%d+$") then
+    for _, s in ipairs(sprints) do
+      if s.id == selectedSprint then
+        return selectedSprint
+      end
     end
   end
 
@@ -133,7 +143,9 @@ local function fetchNow()
     if resolved ~= selectedSprint then
       selectedSprint = resolved
       noctalia.state.set("selected_sprint", resolved)
-      Prefs.patch({ sprint_id = resolved })
+      if string.match(resolved, "^%d+$") then
+        Prefs.patch({ sprint_id = resolved })
+      end
     else
       noctalia.state.set("selected_sprint", resolved)
     end
@@ -150,7 +162,10 @@ end)
 noctalia.state.watch("selected_sprint", function(val)
   if type(val) == "string" and val ~= "" and val ~= selectedSprint then
     selectedSprint = val
-    Prefs.patch({ sprint_id = val })
+    userPickedAll = (val == "ALL")
+    if string.match(val, "^%d+$") then
+      Prefs.patch({ sprint_id = val })
+    end
     fetchBoardIssues()
   end
 end)

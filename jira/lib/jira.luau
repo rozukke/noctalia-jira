@@ -181,6 +181,146 @@ local function projectFromKey(key)
   return proj or "OTHER"
 end
 
+local function extractReleases(fields)
+  local releases = {}
+  local seen = {}
+  if type(fields.fixVersions) == "table" then
+    for _, v in ipairs(fields.fixVersions) do
+      if type(v) == "table" and type(v.name) == "string" then
+        local name = noctalia.string.trim(v.name)
+        if name ~= "" and not seen[name] then
+          seen[name] = true
+          releases[#releases + 1] = name
+        end
+      end
+    end
+  end
+  return releases
+end
+
+local function extractLabels(fields)
+  local labels = {}
+  if type(fields.labels) == "table" then
+    for _, l in ipairs(fields.labels) do
+      local trimmed = noctalia.string.trim(tostring(l or ""))
+      if trimmed ~= "" then
+        labels[#labels + 1] = trimmed
+      end
+    end
+  end
+  return labels
+end
+
+local function extractTeamFromTable(val)
+  if type(val) ~= "table" then
+    return nil, nil
+  end
+  local id = val.id
+  local name = val.name or val.title
+  if type(id) == "string" and id ~= "" and type(name) == "string" and name ~= "" then
+    return noctalia.string.trim(id), noctalia.string.trim(name)
+  end
+  return nil, nil
+end
+
+local function extractTeam(fields)
+  local configuredField = noctalia.getConfig("team_field")
+  if type(configuredField) == "string" then
+    configuredField = noctalia.string.trim(configuredField)
+  else
+    configuredField = "customfield_10001"
+  end
+
+  if configuredField ~= "" and fields[configuredField] ~= nil then
+    local id, name = extractTeamFromTable(fields[configuredField])
+    if id ~= nil then
+      return id, name
+    end
+  end
+
+  -- Fallback: auto-detect Jira Cloud team custom field (has id, name/title, and isShared).
+  for k, v in pairs(fields) do
+    if type(k) == "string" and string.sub(k, 1, 12) == "customfield_" and type(v) == "table" and v.isShared ~= nil then
+      local id, name = extractTeamFromTable(v)
+      if id ~= nil then
+        return id, name
+      end
+    end
+  end
+
+  return "", ""
+end
+
+local function extractSprintFromList(list)
+  local best = nil
+  local rank = { active = 1, future = 2, closed = 3 }
+  local bestRank = 99
+  for _, entry in ipairs(list) do
+    if type(entry) == "table" and entry.id ~= nil and type(entry.name) == "string" and type(entry.state) == "string" then
+      local st = string.lower(entry.state)
+      local r = rank[st] or 9
+      local idNum = tonumber(entry.id) or 0
+      local bestIdNum = best and (tonumber(best.id) or 0) or -1
+      if r < bestRank or (r == bestRank and idNum > bestIdNum) then
+        best = entry
+        bestRank = r
+      end
+    end
+  end
+  if best ~= nil then
+    return tostring(best.id), noctalia.string.trim(best.name)
+  end
+  return nil, nil
+end
+
+local function extractSprint(fields)
+  if type(fields.sprint) == "table" and fields.sprint.id ~= nil and type(fields.sprint.name) == "string" then
+    return tostring(fields.sprint.id), noctalia.string.trim(fields.sprint.name)
+  end
+  if type(fields.customfield_10020) == "table" then
+    local id, name = extractSprintFromList(fields.customfield_10020)
+    if id ~= nil then
+      return id, name
+    end
+  end
+  for k, v in pairs(fields) do
+    if type(k) == "string" and string.sub(k, 1, 12) == "customfield_" and type(v) == "table" and #v > 0 then
+      local first = v[1]
+      if type(first) == "table" and first.boardId ~= nil and first.id ~= nil and type(first.name) == "string" then
+        local id, name = extractSprintFromList(v)
+        if id ~= nil then
+          return id, name
+        end
+      end
+    end
+  end
+  return "", ""
+end
+
+function Jira.extractTeamsFromIssues(issues)
+  local counts = {}
+  local names = {}
+  if type(issues) == "table" then
+    for _, issue in ipairs(issues) do
+      if type(issue) == "table" and type(issue.teamId) == "string" and issue.teamId ~= "" and type(issue.teamName) == "string" and issue.teamName ~= "" then
+        counts[issue.teamId] = (counts[issue.teamId] or 0) + 1
+        names[issue.teamId] = issue.teamName
+      end
+    end
+  end
+  local list = {}
+  for id, name in pairs(names) do
+    list[#list + 1] = { id = id, name = name, count = counts[id] or 0 }
+  end
+  table.sort(list, function(a, b)
+    if a.count ~= b.count then
+      return a.count > b.count
+    end
+    return string.lower(a.name) < string.lower(b.name)
+  end)
+  return list
+end
+
 function Jira.normalizeIssue(raw)
   if type(raw) ~= "table" then
     return nil
@@ -232,6 +372,9 @@ function Jira.normalizeIssue(raw)
     end
   end
 
+  local teamId, teamName = extractTeam(fields)
+  local sprintId, sprintName = extractSprint(fields)
+
   return {
     key = key,
     project = projectFromKey(key),
@@ -242,6 +385,12 @@ function Jira.normalizeIssue(raw)
     priority = priority,
     issueType = issueType,
     assignee = assignee,
+    releases = extractReleases(fields),
+    labels = extractLabels(fields),
+    teamId = teamId,
+    teamName = teamName,
+    sprintId = sprintId,
+    sprintName = sprintName,
     updated = Jira.shortDate(fields.updated),
     description = Jira.extractText(fields.description),
     comments = comments,
@@ -280,6 +429,52 @@ function Jira.buildJql(baseJql, opts)
   return table.concat(clauses, " AND ") .. orderClause
 end
 
+local function compareNatural(a, b)
+  local sa = string.lower(tostring(a or ""))
+  local sb = string.lower(tostring(b or ""))
+  local ia, ib = 1, 1
+  local la, lb = #sa, #sb
+
+  while ia <= la and ib <= lb do
+    local da1, da2 = string.find(sa, "^%d+", ia)
+    local db1, db2 = string.find(sb, "^%d+", ib)
+    if da1 ~= nil and db1 ~= nil then
+      local na = tonumber(string.sub(sa, da1, da2)) or 0
+      local nb = tonumber(string.sub(sb, db1, db2)) or 0
+      if na ~= nb then
+        return na < nb
+      end
+      ia = da2 + 1
+      ib = db2 + 1
+    else
+      local ca = string.sub(sa, ia, ia)
+      local cb = string.sub(sb, ib, ib)
+      if ca ~= cb then
+        return ca < cb
+      end
+      ia += 1
+      ib += 1
+    end
+  end
+
+  return la < lb
+end
+
+local function splitTabs(line)
+  local parts = {}
+  local start = 1
+  while true do
+    local pos = string.find(line, "\t", start, true)
+    if pos == nil then
+      parts[#parts + 1] = string.sub(line, start)
+      break
+    end
+    parts[#parts + 1] = string.sub(line, start, pos - 1)
+    start = pos + 1
+  end
+  return parts
+end
+
 function Jira.listSprints(callback)
   if not Jira.isAvailable() then
     callback({}, nil)
@@ -293,8 +488,9 @@ function Jira.listSprints(callback)
     "--table",
     "--plain",
     "--no-headers",
+    "--no-truncate",
     "--columns",
-    "id,name,state",
+    "id,name,state,start",
     "--state",
     "active,future,closed",
   }
@@ -312,13 +508,21 @@ function Jira.listSprints(callback)
     for line in string.gmatch(out, "[^\r\n]+") do
       local cleaned = stripAnsi(line)
       if cleaned ~= "" then
-        local id, name, state = string.match(cleaned, "^(%d+)\t([^\t]+)\t([^\t]+)$")
-        if id and name and state and not seen[id] then
+        local cols = splitTabs(cleaned)
+        local id = noctalia.string.trim(cols[1] or "")
+        local name = noctalia.string.trim(cols[2] or "")
+        local state = string.lower(noctalia.string.trim(cols[3] or ""))
+        local startDate = noctalia.string.trim(cols[4] or "")
+        if startDate == "N/A" or startDate == "-" then
+          startDate = ""
+        end
+        if string.match(id, "^%d+$") and name ~= "" and state ~= "" and not seen[id] then
           seen[id] = true
           sprints[#sprints + 1] = {
             id = id,
-            name = noctalia.string.trim(name),
-            state = string.lower(noctalia.string.trim(state)),
+            name = name,
+            state = state,
+            startDate = startDate,
           }
         end
       end
@@ -331,14 +535,49 @@ function Jira.listSprints(callback)
       if ra ~= rb then
         return ra < rb
       end
-      return (tonumber(a.id) or 0) > (tonumber(b.id) or 0)
+
+      -- Active & Future: chronological ascending (nearest upcoming sprint first).
+      -- Closed: reverse chronological (most recently closed sprint first).
+      local descending = (a.state == "closed")
+
+      local da = a.startDate or ""
+      local db = b.startDate or ""
+      if da ~= "" and db ~= "" and da ~= db then
+        if descending then
+          return da > db
+        end
+        return da < db
+      elseif (da ~= "") ~= (db ~= "") then
+        -- Sprints with scheduled start dates come before unscheduled ones.
+        return da ~= ""
+      end
+
+      if a.name ~= b.name then
+        if descending then
+          return compareNatural(b.name, a.name)
+        end
+        return compareNatural(a.name, b.name)
+      end
+
+      local ia = tonumber(a.id) or 0
+      local ib = tonumber(b.id) or 0
+      if descending then
+        return ia > ib
+      end
+      return ia < ib
     end)
 
-    -- Keep dropdown compact: all active/future + up to 8 most recent closed
+    -- Keep dropdown compact: all active + up to 8 nearest future + up to 8 most recent closed.
     local trimmed = {}
+    local futureCount = 0
     local closedCount = 0
     for _, s in ipairs(sprints) do
-      if s.state == "closed" then
+      if s.state == "future" then
+        futureCount += 1
+        if futureCount <= 8 then
+          trimmed[#trimmed + 1] = s
+        end
+      elseif s.state == "closed" then
         closedCount += 1
         if closedCount <= 8 then
           trimmed[#trimmed + 1] = s
@@ -656,6 +895,150 @@ function Jira.addIssueToSprint(sprintId, issueKey, callback)
     tostring(sprintId),
     tostring(issueKey),
   }
+
+  return noctalia.runAsync(argv, function(result)
+    if result.exitCode ~= 0 then
+      callback(false, Jira.cleanError(result))
+      return
+    end
+    callback(true, nil)
+  end)
+end
+
+function Jira.listSprintTeams(sprintId, callback)
+  if not Jira.isAvailable() then
+    callback({}, nil)
+    return false
+  end
+  if type(sprintId) ~= "string" or not string.match(sprintId, "^%d+$") then
+    callback({}, nil)
+    return false
+  end
+
+  return Jira.listIssues("sprint = " .. sprintId, 50, function(issues, err)
+    if err ~= nil or type(issues) ~= "table" then
+      callback({}, err)
+      return
+    end
+    callback(Jira.extractTeamsFromIssues(issues), nil)
+  end)
+end
+
+local function splitTabRuns(line)
+  local parts = {}
+  local pos = 1
+  local len = #line
+  while pos <= len do
+    local t1, t2 = string.find(line, "\t+", pos)
+    if t1 == nil then
+      parts[#parts + 1] = string.sub(line, pos)
+      break
+    end
+    parts[#parts + 1] = string.sub(line, pos, t1 - 1)
+    pos = t2 + 1
+  end
+  return parts
+end
+
+function Jira.listReleases(project, callback)
+  if not Jira.isAvailable() then
+    callback({}, nil)
+    return false
+  end
+
+  local argv = {
+    Jira.binary(),
+    "release",
+    "list",
+  }
+  if type(project) == "string" and project ~= "" and project ~= "OTHER" then
+    argv[#argv + 1] = "-p"
+    argv[#argv + 1] = project
+  end
+
+  return noctalia.runAsync(argv, function(result)
+    if result.exitCode ~= 0 then
+      callback({}, Jira.cleanError(result))
+      return
+    end
+
+    local releases = {}
+    local seen = {}
+    local out = result.stdout or ""
+    for line in string.gmatch(out, "[^\r\n]+") do
+      local cleaned = stripAnsi(line)
+      if cleaned ~= "" then
+        local cols = splitTabRuns(cleaned)
+        local id = noctalia.string.trim(cols[1] or "")
+        local name = noctalia.string.trim(cols[2] or "")
+        local releasedStr = string.lower(noctalia.string.trim(cols[3] or ""))
+        if string.match(id, "^%d+$") and name ~= "" and not seen[name] then
+          seen[name] = true
+          releases[#releases + 1] = {
+            id = id,
+            name = name,
+            released = (releasedStr == "true"),
+          }
+        end
+      end
+    end
+
+    table.sort(releases, function(a, b)
+      if a.released ~= b.released then
+        return not a.released
+      end
+      if a.released then
+        return compareNatural(b.name, a.name)
+      end
+      return compareNatural(a.name, b.name)
+    end)
+
+    callback(releases, nil)
+  end)
+end
+
+function Jira.setIssueRelease(key, currentReleases, newRelease, callback)
+  if not Jira.isAvailable() then
+    callback(false, noctalia.tr("status.missing_cli"))
+    return false
+  end
+
+  local target = noctalia.string.trim(tostring(newRelease or ""))
+  local argv = {
+    Jira.binary(),
+    "issue",
+    "edit",
+    key,
+    "--no-input",
+  }
+
+  local alreadyHasTarget = false
+  local changed = false
+  if type(currentReleases) == "table" then
+    for _, old in ipairs(currentReleases) do
+      local oldTrimmed = noctalia.string.trim(tostring(old or ""))
+      if oldTrimmed ~= "" then
+        if oldTrimmed == target then
+          alreadyHasTarget = true
+        else
+          argv[#argv + 1] = "--fix-version"
+          argv[#argv + 1] = "-" .. oldTrimmed
+          changed = true
+        end
+      end
+    end
+  end
+
+  if target ~= "" and not alreadyHasTarget then
+    argv[#argv + 1] = "--fix-version"
+    argv[#argv + 1] = target
+    changed = true
+  end
+
+  if not changed then
+    callback(true, nil)
+    return true
+  end
 
   return noctalia.runAsync(argv, function(result)
     if result.exitCode ~= 0 then

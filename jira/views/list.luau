@@ -11,14 +11,26 @@ local function statusColor(status)
   return "on_surface_variant"
 end
 
-local function priorityColor(priority)
-  local p = string.lower(priority or "")
-  if string.find(p, "highest", 1, true) or string.find(p, "blocker", 1, true) or string.find(p, "critical", 1, true) or string.find(p, "high", 1, true) then
-    return "error"
-  elseif string.find(p, "low", 1, true) then
-    return "on_surface_variant"
+local function priorityStyle(priority)
+  local p = string.lower(noctalia.string.trim(priority or ""))
+  if
+    p == "p0"
+    or p == "p1"
+    or string.find(p, "highest", 1, true)
+    or string.find(p, "blocker", 1, true)
+    or string.find(p, "critical", 1, true)
+    or string.find(p, "high", 1, true)
+  then
+    return "error", "error/0.18"
+  elseif
+    p == "p3"
+    or p == "p4"
+    or p == "p5"
+    or string.find(p, "low", 1, true)
+  then
+    return "on_surface_variant", "surface_container_highest/0.75"
   end
-  return "secondary"
+  return "secondary", "secondary/0.18"
 end
 
 function List.render(issues, boardContext, state, actions)
@@ -63,6 +75,26 @@ function List.render(issues, boardContext, state, actions)
       })
     end
 
+    if type(issue.releases) == "table" and #issue.releases > 0 then
+      metaChildren[#metaChildren + 1] = ui.row({
+        gap = 4,
+        align = "center",
+        paddingH = 7,
+        paddingV = 2,
+        radius = 999,
+        fill = "tertiary/0.16",
+      }, {
+        ui.glyph({ name = "tag", size = 10, color = "tertiary" }),
+        ui.label({
+          text = issue.releases[1],
+          fontSize = 11,
+          fontWeight = "semibold",
+          color = "tertiary",
+          maxWidth = 120,
+          maxLines = 1,
+        }),
+      })
+    end
     if issue.issueType ~= "" then
       metaChildren[#metaChildren + 1] = ui.label({
         text = issue.issueType,
@@ -71,11 +103,19 @@ function List.render(issues, boardContext, state, actions)
       })
     end
     if issue.priority ~= "" then
-      metaChildren[#metaChildren + 1] = ui.label({
-        text = issue.priority,
-        fontSize = 11,
-        fontWeight = "medium",
-        color = priorityColor(issue.priority),
+      local fg, bg = priorityStyle(issue.priority)
+      metaChildren[#metaChildren + 1] = ui.row({
+        paddingH = 7,
+        paddingV = 2,
+        radius = 999,
+        fill = bg,
+      }, {
+        ui.label({
+          text = issue.priority,
+          fontSize = 11,
+          fontWeight = "semibold",
+          color = fg,
+        }),
       })
     end
     metaChildren[#metaChildren + 1] = ui.row({

@@ -5,48 +5,8 @@ local function tr(key)
   return noctalia.tr(key)
 end
 
-local function uniqueStatuses(configuredColumns, currentStatus)
-  local list = {}
-  local seen = {}
-  if type(configuredColumns) == "table" then
-    for _, name in ipairs(configuredColumns) do
-      local trimmed = noctalia.string.trim(tostring(name or ""))
-      if trimmed ~= "" then
-        local lower = string.lower(trimmed)
-        if not seen[lower] then
-          seen[lower] = true
-          list[#list + 1] = trimmed
-        end
-      end
-    end
-  end
-  if type(currentStatus) == "string" and currentStatus ~= "" then
-    local lower = string.lower(currentStatus)
-    if not seen[lower] then
-      list[#list + 1] = currentStatus
-    end
-  end
-  return list
-end
-
-function Detail.render(issue, configuredColumns, state, actions)
-  local busy = state.detailSaving == true or state.movingKey == issue.key
-  local statuses = uniqueStatuses(configuredColumns, issue.status)
-
-  local moveButtons = {}
-  for _, st in ipairs(statuses) do
-    local isCurrent = string.lower(st) == string.lower(issue.status or "")
-    moveButtons[#moveButtons + 1] = ui.button({
-      key = "move-btn-" .. st,
-      text = st,
-      controlSize = "sm",
-      variant = isCurrent and "primary" or "secondary",
-      enabled = (not isCurrent) and (not busy),
-      onClick = function()
-        actions.moveIssue(issue.key, st)
-      end,
-    })
-  end
+function Detail.render(issue, sprints, releases, state, actions)
+  local busy = state.detailSaving == true or state.sprintMoving == true or state.releaseSaving == true
 
   local headerRow = ui.row({ gap = 8, align = "center" }, {
     ui.button({
@@ -118,37 +78,142 @@ function Detail.render(issue, configuredColumns, state, actions)
     metaParts[#metaParts + 1] = ui.label({ text = tr("detail.loading"), fontSize = 12, color = "on_surface_variant" })
   end
 
-  local moveRow = ui.row({
+  local infoBarChildren = {}
+
+  local currentRelease = (type(issue.releases) == "table" and #issue.releases > 0) and issue.releases[1] or ""
+  local releaseLabels = { tr("detail.no_release") }
+  local releaseValues = { "" }
+  local selectedRelIdx = 0
+  local seenRel = {}
+
+  if type(releases) == "table" then
+    for _, rel in ipairs(releases) do
+      if type(rel) == "table" and type(rel.name) == "string" and rel.name ~= "" and not seenRel[rel.name] then
+        seenRel[rel.name] = true
+        local label = rel.released and (rel.name .. " (Released)") or rel.name
+        releaseLabels[#releaseLabels + 1] = label
+        releaseValues[#releaseValues + 1] = rel.name
+        if rel.name == currentRelease then
+          selectedRelIdx = #releaseValues - 1
+        end
+      end
+    end
+  end
+
+  if currentRelease ~= "" and not seenRel[currentRelease] then
+    releaseLabels[#releaseLabels + 1] = currentRelease
+    releaseValues[#releaseValues + 1] = currentRelease
+    selectedRelIdx = #releaseValues - 1
+  end
+
+  infoBarChildren[#infoBarChildren + 1] = ui.glyph({ name = "tag", size = 14, color = "tertiary" })
+  infoBarChildren[#infoBarChildren + 1] = ui.label({
+    text = tr("detail.release") .. ":",
+    fontSize = 12,
+    fontWeight = "semibold",
+    color = "on_surface_variant",
+  })
+  infoBarChildren[#infoBarChildren + 1] = ui.select({
+    key = "detail-release-select-" .. issue.key,
+    options = releaseLabels,
+    selectedIndex = selectedRelIdx,
+    controlSize = "sm",
+    width = 220,
+    enabled = not busy,
+    onChange = function(idx)
+      local luaIndex = (tonumber(idx) or 0) + 1
+      local picked = releaseValues[luaIndex]
+      if picked ~= nil and picked ~= currentRelease then
+        actions.setIssueRelease(issue.key, issue.releases, picked)
+      end
+    end,
+  })
+
+  local hasTeam = type(issue.teamName) == "string" and issue.teamName ~= ""
+  infoBarChildren[#infoBarChildren + 1] = ui.row({
     gap = 6,
+    align = "center",
+    paddingH = 8,
+    paddingV = 4,
+    radius = 8,
+    fill = hasTeam and "primary/0.14" or "surface_container_high/0.45",
+  }, {
+    ui.glyph({ name = "users", size = 13, color = hasTeam and "primary" or "on_surface_variant" }),
+    ui.label({
+      text = tr("detail.team") .. ":",
+      fontSize = 12,
+      fontWeight = "semibold",
+      color = "on_surface_variant",
+    }),
+    ui.label({
+      text = hasTeam and issue.teamName or tr("detail.none"),
+      fontSize = 12,
+      fontWeight = hasTeam and "semibold" or "normal",
+      color = hasTeam and "primary" or "on_surface_variant",
+      maxWidth = 220,
+      maxLines = 1,
+    }),
+  })
+
+  infoBarChildren[#infoBarChildren + 1] = ui.spacer({ flexGrow = 1 })
+
+  if type(sprints) == "table" and #sprints > 0 then
+    local labels = {}
+    local ids = {}
+    local rawNames = {}
+    local currentSprintId = type(issue.sprintId) == "string" and issue.sprintId or ""
+    local selectedIdx = -1
+
+    for _, s in ipairs(sprints) do
+      local label = s.name
+      if s.state == "active" then
+        label = "★ " .. s.name .. " (Active)"
+      elseif s.state == "future" then
+        label = s.name .. " (Future)"
+      elseif s.state == "closed" then
+        label = s.name .. " (Closed)"
+      end
+      labels[#labels + 1] = label
+      ids[#ids + 1] = s.id
+      rawNames[#rawNames + 1] = s.name
+      if s.id == currentSprintId then
+        selectedIdx = #ids - 1
+      end
+    end
+
+    infoBarChildren[#infoBarChildren + 1] = ui.glyph({ name = "layout-kanban", size = 14, color = "primary" })
+    infoBarChildren[#infoBarChildren + 1] = ui.label({
+      text = tr("detail.sprint") .. ":",
+      fontSize = 12,
+      fontWeight = "semibold",
+      color = "on_surface_variant",
+    })
+    infoBarChildren[#infoBarChildren + 1] = ui.select({
+      key = "detail-sprint-select-" .. issue.key,
+      options = labels,
+      selectedIndex = selectedIdx,
+      placeholder = tr("detail.no_sprint"),
+      controlSize = "sm",
+      width = 280,
+      enabled = not busy,
+      onChange = function(idx)
+        local luaIndex = (tonumber(idx) or 0) + 1
+        local pickedId = ids[luaIndex]
+        local pickedName = rawNames[luaIndex]
+        if pickedId ~= nil and pickedId ~= currentSprintId then
+          actions.moveIssueToSprint(issue.key, pickedId, pickedName)
+        end
+      end,
+    })
+  end
+
+  local infoBar = ui.row({
+    gap = 10,
     align = "center",
     padding = 8,
     radius = 10,
     fill = "surface_container/0.4",
-  }, {
-    ui.label({ text = tr("detail.move_to"), fontSize = 12, fontWeight = "semibold", color = "on_surface_variant" }),
-    ui.row({ gap = 6, align = "center", flexGrow = 1 }, moveButtons),
-    ui.input({
-      key = "custom-move-" .. issue.key .. "-" .. tostring(state.moveInputRev),
-      value = state.customMoveDraft or "",
-      placeholder = tr("detail.custom_status_placeholder"),
-      controlSize = "sm",
-      width = 180,
-      enabled = not busy,
-      onChange = actions.onCustomMoveChange,
-      onSubmit = function(text)
-        actions.moveIssue(issue.key, text)
-      end,
-    }),
-    ui.button({
-      text = tr("action.move"),
-      variant = "outline",
-      controlSize = "sm",
-      enabled = (not busy) and noctalia.string.trim(state.customMoveDraft or "") ~= "",
-      onClick = function()
-        actions.moveIssue(issue.key, state.customMoveDraft or "")
-      end,
-    }),
-  })
+  }, infoBarChildren)
 
   local descBody
   if state.descMode == "preview" then
@@ -278,15 +343,17 @@ function Detail.render(issue, configuredColumns, state, actions)
     }),
   })
 
-  return ui.column({ flexGrow = 1, gap = 10 }, {
+  local rootChildren = {
     headerRow,
     ui.row({ gap = 8, align = "center", paddingH = 4 }, metaParts),
-    moveRow,
+    infoBar,
     ui.row({ flexGrow = 1, gap = 10 }, {
       leftColumn,
       rightColumn,
     }),
-  })
+  }
+
+  return ui.column({ flexGrow = 1, gap = 10 }, rootChildren)
 end
 
 return Detail

@@ -35,6 +35,14 @@ Configure under **Settings → Plugins → Jira** or `[plugin_settings."rozukke/
 | `default_view` | `select` | `"board"` | Initial view when opening the panel (`"board"` or `"list"`). |
 | `default_issue_type` | `string` | `"Task"` | Issue type used when quick-creating a ticket from the board. |
 | `create_custom_fields` | `string_map` | `{}` | Extra `--custom key=value` pairs passed to `jira issue create`. |
+| `team_field` | `string` | `"customfield_10001"` | Custom field ID in Jira issue JSON holding the Team object. |
+| `team_custom_key` | `string` | `"team"` | Custom field name passed via `--custom <key>=<team-id>` to `jira issue create`. |
+| `card_show_priority` | `bool` | `true` | Show priority badge on Kanban cards. |
+| `card_show_release` | `bool` | `true` | Show fix version / release badge on Kanban cards. |
+| `card_show_type` | `bool` | `false` | Show issue type badge on Kanban cards. |
+| `card_show_team` | `bool` | `false` | Show Jira team badge on Kanban cards. |
+| `card_show_labels` | `bool` | `false` | Show labels on Kanban cards. |
+| `card_show_updated` | `bool` | `false` | Show last updated time on Kanban cards. |
 | `max_results` | `int` | `50` | Maximum tickets fetched per refresh (5–100). |
 | `refresh_interval` | `int` | `120` | Background refresh interval in seconds (15–3600). |
 

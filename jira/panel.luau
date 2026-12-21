@@ -4,6 +4,7 @@ local Prefs = require("./lib/prefs.luau")
 local ListView = require("./views/list.luau")
 local BoardView = require("./views/board.luau")
 local DetailView = require("./views/detail.luau")
+local CreateDialog = require("./views/create_dialog.luau")
 
 local savedPrefs = Prefs.load()
 
@@ -17,6 +18,9 @@ local state = {
   detailIssue = nil,
   detailLoading = false,
   detailSaving = false,
+  sprintMoving = false,
+  releaseSaving = false,
+  releasesByProject = {},
   commentSaving = false,
   movingKey = nil,
   descMode = "edit",
@@ -24,13 +28,36 @@ local state = {
   descInputRev = 0,
   commentDraft = "",
   commentInputRev = 0,
-  customMoveDraft = "",
-  moveInputRev = 0,
   addingTicket = false,
   creatingTicket = false,
   addDraft = "",
   addInputRev = 0,
+  createIssueType = noctalia.getConfig("default_issue_type") or "Task",
+  createSprintId = nil,
+  createSprintLabel = "",
+  createTeams = {},
+  createTeamsLoading = false,
+  createTeamId = "",
+  lastTeamId = type(savedPrefs.last_team_id) == "string" and savedPrefs.last_team_id or "",
 }
+
+local function resolveCardPrefs()
+  local function boolCfg(key, defaultVal)
+    local v = noctalia.getConfig(key)
+    if type(v) == "boolean" then
+      return v
+    end
+    return defaultVal
+  end
+  return {
+    priority = boolCfg("card_show_priority", true),
+    release = boolCfg("card_show_release", true),
+    type = boolCfg("card_show_type", false),
+    team = boolCfg("card_show_team", false),
+    labels = boolCfg("card_show_labels", false),
+    updated = boolCfg("card_show_updated", false),
+  }
+end
 
 local isOpen = false
 
@@ -258,8 +285,6 @@ local function moveIssue(key, targetStatus)
       return
     end
 
-    state.customMoveDraft = ""
-    state.moveInputRev += 1
     notifyInfo(noctalia.tr("status.moved", { key = key, status = target }))
     triggerRefresh()
     if state.openKey == key then
@@ -275,18 +300,100 @@ function onIssueDropped(issueKey, targetStatus)
   moveIssue(issueKey, targetStatus)
 end
 
+local function mergeTeams(primary, secondary)
+  local byId = {}
+  local order = {}
+  local function addList(list)
+    if type(list) ~= "table" then
+      return
+    end
+    for _, t in ipairs(list) do
+      if type(t) == "table" and type(t.id) == "string" and t.id ~= "" and type(t.name) == "string" and t.name ~= "" then
+        if byId[t.id] == nil then
+          byId[t.id] = { id = t.id, name = t.name, count = t.count or 0 }
+          order[#order + 1] = byId[t.id]
+        else
+          byId[t.id].count += (t.count or 0)
+        end
+      end
+    end
+  end
+  addList(primary)
+  addList(secondary)
+  table.sort(order, function(a, b)
+    if a.count ~= b.count then
+      return a.count > b.count
+    end
+    return string.lower(a.name) < string.lower(b.name)
+  end)
+  return order
+end
+
+local function pickDefaultTeamId(teams)
+  local teamCustomKey = noctalia.getConfig("team_custom_key")
+  if type(teamCustomKey) ~= "string" or noctalia.string.trim(teamCustomKey) == "" then
+    teamCustomKey = "team"
+  end
+  local configuredCustom = noctalia.getConfig("create_custom_fields")
+  local configuredTeam = type(configuredCustom) == "table" and configuredCustom[teamCustomKey] or nil
+
+  local candidates = { state.lastTeamId, configuredTeam }
+  for _, cand in ipairs(candidates) do
+    if type(cand) == "string" and cand ~= "" then
+      for _, t in ipairs(teams) do
+        if t.id == cand then
+          return t.id
+        end
+      end
+    end
+  end
+  if #teams > 0 then
+    return teams[1].id
+  end
+  return ""
+end
+
+local function sprintNameById(sprintId)
+  if type(sprintId) ~= "string" or not string.match(sprintId, "^%d+$") then
+    return ""
+  end
+  local sprints = noctalia.state.get("sprints")
+  if type(sprints) == "table" then
+    for _, s in ipairs(sprints) do
+      if s.id == sprintId then
+        return s.name
+      end
+    end
+  end
+  return "Sprint " .. sprintId
+end
+
+local function ensureReleasesLoaded(project)
+  local projKey = (type(project) == "string" and project ~= "") and project or "DEFAULT"
+  if state.releasesByProject[projKey] ~= nil then
+    return
+  end
+  Jira.listReleases(project, function(list, _err)
+    state.releasesByProject[projKey] = list or {}
+    if state.openKey ~= nil then
+      render()
+    end
+  end)
+end
+
 local actions = {
   openIssue = function(key)
     local base = findIssue(key)
     state.openKey = key
     state.detailIssue = base
+    state.sprintMoving = false
+    state.releaseSaving = false
     state.descMode = "edit"
     state.descDraft = base and base.description or ""
     state.descInputRev += 1
     state.commentDraft = ""
     state.commentInputRev += 1
-    state.customMoveDraft = ""
-    state.moveInputRev += 1
+    ensureReleasesLoaded(base and base.project or string.match(key, "^([A-Za-z0-9_]+)%-"))
     refreshDetail(key)
   end,
 
@@ -294,6 +401,8 @@ local actions = {
     state.openKey = nil
     state.detailIssue = nil
     state.detailLoading = false
+    state.sprintMoving = false
+    state.releaseSaving = false
     render()
   end,
 
@@ -303,9 +412,74 @@ local actions = {
 
   moveIssue = moveIssue,
 
-  onCustomMoveChange = function(text)
-    state.customMoveDraft = text
+  setIssueRelease = function(key, currentReleases, newRelease)
+    if state.releaseSaving then
+      return
+    end
+    local prevReleases = state.detailIssue and state.detailIssue.releases or {}
+    local target = noctalia.string.trim(tostring(newRelease or ""))
+    if state.detailIssue ~= nil and state.detailIssue.key == key then
+      state.detailIssue.releases = target ~= "" and { target } or {}
+    end
+    state.releaseSaving = true
     render()
+
+    Jira.setIssueRelease(key, currentReleases, target, function(ok, err)
+      state.releaseSaving = false
+      if not ok then
+        if state.detailIssue ~= nil and state.detailIssue.key == key then
+          state.detailIssue.releases = prevReleases
+        end
+        notifyErr(err or "Failed to update release.")
+        render()
+        return
+      end
+      if target ~= "" then
+        notifyInfo(noctalia.tr("status.updated_release", { key = key, release = target }))
+      else
+        notifyInfo(noctalia.tr("status.cleared_release", { key = key }))
+      end
+      triggerRefresh()
+      if state.openKey == key then
+        refreshDetail(key)
+      else
+        render()
+      end
+    end)
+  end,
+
+  moveIssueToSprint = function(key, sprintId, sprintLabel)
+    if state.sprintMoving or type(sprintId) ~= "string" or not string.match(sprintId, "^%d+$") then
+      return
+    end
+    local prevSprintId = state.detailIssue and state.detailIssue.sprintId or ""
+    local prevSprintName = state.detailIssue and state.detailIssue.sprintName or ""
+    if state.detailIssue ~= nil and state.detailIssue.key == key then
+      state.detailIssue.sprintId = sprintId
+      state.detailIssue.sprintName = sprintLabel or sprintId
+    end
+    state.sprintMoving = true
+    render()
+
+    Jira.addIssueToSprint(sprintId, key, function(ok, err)
+      state.sprintMoving = false
+      if not ok then
+        if state.detailIssue ~= nil and state.detailIssue.key == key then
+          state.detailIssue.sprintId = prevSprintId
+          state.detailIssue.sprintName = prevSprintName
+        end
+        notifyErr(err or "Failed to move issue to sprint.")
+        render()
+        return
+      end
+      notifyInfo(noctalia.tr("status.moved_sprint", { key = key, sprint = sprintLabel or sprintId }))
+      triggerRefresh()
+      if state.openKey == key then
+        refreshDetail(key)
+      else
+        render()
+      end
+    end)
   end,
 
   toggleDescMode = function()
@@ -390,21 +564,56 @@ local actions = {
   end,
 
   beginAddTicket = function()
+    local selectedSprint = noctalia.state.get("selected_sprint")
+    local numericSprint = (type(selectedSprint) == "string" and string.match(selectedSprint, "^%d+$")) and selectedSprint or nil
+    local initialTeams = mergeTeams(Jira.extractTeamsFromIssues(boardIssues()), Jira.extractTeamsFromIssues(allIssues()))
+
     state.addingTicket = true
     state.addDraft = ""
     state.addInputRev += 1
+    state.createIssueType = noctalia.getConfig("default_issue_type") or "Task"
+    state.createSprintId = numericSprint
+    state.createSprintLabel = numericSprint and sprintNameById(numericSprint) or ""
+    state.createTeams = initialTeams
+    state.createTeamId = pickDefaultTeamId(initialTeams)
+    state.createTeamsLoading = numericSprint ~= nil
     render()
+
+    if numericSprint ~= nil then
+      Jira.listSprintTeams(numericSprint, function(sprintTeams, _err)
+        if not state.addingTicket or state.createSprintId ~= numericSprint then
+          return
+        end
+        state.createTeamsLoading = false
+        local merged = mergeTeams(sprintTeams, state.createTeams)
+        state.createTeams = merged
+        if state.createTeamId == "" then
+          state.createTeamId = pickDefaultTeamId(merged)
+        end
+        render()
+      end)
+    end
   end,
 
   cancelAddTicket = function()
     state.addingTicket = false
     state.addDraft = ""
+    state.createTeamsLoading = false
     state.addInputRev += 1
     render()
   end,
 
   onAddDraftChange = function(text)
     state.addDraft = text
+    render()
+  end,
+
+  onCreateTypeChange = function(text)
+    state.createIssueType = text
+  end,
+
+  onCreateTeamChange = function(teamId)
+    state.createTeamId = teamId
     render()
   end,
 
@@ -416,9 +625,33 @@ local actions = {
     state.creatingTicket = true
     render()
 
-    local issueType = noctalia.getConfig("default_issue_type") or "Task"
-    local customFields = noctalia.getConfig("create_custom_fields")
-    local selectedSprint = noctalia.state.get("selected_sprint")
+    local issueType = noctalia.string.trim(state.createIssueType or "")
+    if issueType == "" then
+      issueType = noctalia.getConfig("default_issue_type") or "Task"
+    end
+
+    local customFields = {}
+    local configuredCustom = noctalia.getConfig("create_custom_fields")
+    if type(configuredCustom) == "table" then
+      for k, v in pairs(configuredCustom) do
+        customFields[k] = v
+      end
+    end
+
+    local teamCustomKey = noctalia.getConfig("team_custom_key")
+    if type(teamCustomKey) ~= "string" or noctalia.string.trim(teamCustomKey) == "" then
+      teamCustomKey = "team"
+    else
+      teamCustomKey = noctalia.string.trim(teamCustomKey)
+    end
+
+    if type(state.createTeamId) == "string" and state.createTeamId ~= "" then
+      customFields[teamCustomKey] = state.createTeamId
+      state.lastTeamId = state.createTeamId
+      Prefs.patch({ last_team_id = state.createTeamId })
+    end
+
+    local targetSprint = state.createSprintId
 
     Jira.getMe(function(meLogin, _meErr)
       Jira.createIssue(summary, issueType, meLogin, customFields, function(newKey, err)
@@ -429,8 +662,8 @@ local actions = {
           return
         end
 
-        if type(selectedSprint) == "string" and string.match(selectedSprint, "^%d+$") then
-          Jira.addIssueToSprint(selectedSprint, newKey, function(addedOk, addErr)
+        if type(targetSprint) == "string" and string.match(targetSprint, "^%d+$") then
+          Jira.addIssueToSprint(targetSprint, newKey, function(addedOk, addErr)
             state.creatingTicket = false
             state.addingTicket = false
             state.addDraft = ""
@@ -560,16 +793,33 @@ render = function()
       priority = "",
       issueType = "",
       assignee = "",
+      releases = {},
+      teamName = "",
+      sprintId = "",
+      sprintName = "",
       updated = "",
       description = "",
       comments = {},
     }
 
+    local sprints = noctalia.state.get("sprints")
+    local projKey = (type(detailIssue.project) == "string" and detailIssue.project ~= "") and detailIssue.project or "DEFAULT"
+    local releases = state.releasesByProject[projKey] or {}
     local children = {}
     if banner ~= nil then
       children[#children + 1] = banner
     end
-    children[#children + 1] = DetailView.render(detailIssue, configuredColumns, state, actions)
+    children[#children + 1] = DetailView.render(detailIssue, sprints, releases, state, actions)
+    panel.render(ui.column({ padding = 16, gap = 12, flexGrow = 1 }, children))
+    return
+  end
+
+  if state.addingTicket then
+    local children = {}
+    if banner ~= nil then
+      children[#children + 1] = banner
+    end
+    children[#children + 1] = CreateDialog.render(state, actions)
     panel.render(ui.column({ padding = 16, gap = 12, flexGrow = 1 }, children))
     return
   end
@@ -590,8 +840,9 @@ render = function()
 
   local filtered = filterIssues(issues)
 
-  local filterPills = {
-    ui.button({
+  local filterPills = {}
+  if #projects > 1 then
+    filterPills[#filterPills + 1] = ui.button({
       key = "proj-ALL",
       text = noctalia.tr("filter.all") .. " (" .. tostring(#filtered) .. ")",
       controlSize = "sm",
@@ -600,9 +851,7 @@ render = function()
         state.projectFilter = "ALL"
         render()
       end,
-    }),
-  }
-  if #projects > 1 then
+    })
     for _, proj in ipairs(projects) do
       filterPills[#filterPills + 1] = ui.button({
         key = "proj-" .. proj,
@@ -670,6 +919,15 @@ render = function()
       onClick = triggerRefresh,
     }),
     ui.button({
+      glyph = "settings",
+      variant = "ghost",
+      controlSize = "sm",
+      tooltip = noctalia.tr("action.settings"),
+      onClick = function()
+        noctalia.openSettings()
+      end,
+    }),
+    ui.button({
       glyph = "close",
       variant = "ghost",
       controlSize = "sm",
@@ -680,14 +938,17 @@ render = function()
     }),
   })
 
-  local subBarChildren = {
-    ui.row({ gap = 4, align = "center", flexGrow = 1 }, filterPills),
-    ui.label({
-      text = loading and noctalia.tr("status.loading") or (updatedAt ~= "" and ("Updated " .. updatedAt) or ""),
-      fontSize = 11,
-      color = "on_surface_variant",
-    }),
-  }
+  local subBarChildren = {}
+  if #filterPills > 0 then
+    subBarChildren[#subBarChildren + 1] = ui.row({ gap = 4, align = "center" }, filterPills)
+  end
+
+  subBarChildren[#subBarChildren + 1] = ui.label({
+    text = loading and noctalia.tr("status.loading") or (updatedAt ~= "" and ("Updated " .. updatedAt) or ""),
+    fontSize = 11,
+    color = "on_surface_variant",
+  })
+  subBarChildren[#subBarChildren + 1] = ui.spacer({ flexGrow = 1 })
 
   local sprintPicker = buildSprintPicker()
   if sprintPicker ~= nil then
@@ -705,10 +966,11 @@ render = function()
   })
 
   local subBar = ui.row({ gap = 8, align = "center" }, subBarChildren)
+  local cardPrefs = resolveCardPrefs()
 
   local body
   if state.view == "board" then
-    body = BoardView.render(filtered, configuredColumns, configuredDone, state, actions)
+    body = BoardView.render(filtered, configuredColumns, configuredDone, showDone, cardPrefs, state, actions)
   else
     body = ListView.render(filtered, buildListBoardContext(), state, actions)
   end

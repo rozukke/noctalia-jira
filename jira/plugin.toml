@@ -63,6 +63,62 @@ description_key = "settings.create_custom_fields.description"
 default         = {}
 
 [[setting]]
+key             = "team_field"
+type            = "string"
+label_key       = "settings.team_field.label"
+description_key = "settings.team_field.description"
+default         = "customfield_10001"
+
+[[setting]]
+key             = "team_custom_key"
+type            = "string"
+label_key       = "settings.team_custom_key.label"
+description_key = "settings.team_custom_key.description"
+default         = "team"
+
+[[setting]]
+key             = "card_show_priority"
+type            = "bool"
+label_key       = "settings.card_show_priority.label"
+description_key = "settings.card_show_priority.description"
+default         = true
+
+[[setting]]
+key             = "card_show_release"
+type            = "bool"
+label_key       = "settings.card_show_release.label"
+description_key = "settings.card_show_release.description"
+default         = true
+
+[[setting]]
+key             = "card_show_type"
+type            = "bool"
+label_key       = "settings.card_show_type.label"
+description_key = "settings.card_show_type.description"
+default         = false
+
+[[setting]]
+key             = "card_show_team"
+type            = "bool"
+label_key       = "settings.card_show_team.label"
+description_key = "settings.card_show_team.description"
+default         = false
+
+[[setting]]
+key             = "card_show_labels"
+type            = "bool"
+label_key       = "settings.card_show_labels.label"
+description_key = "settings.card_show_labels.description"
+default         = false
+
+[[setting]]
+key             = "card_show_updated"
+type            = "bool"
+label_key       = "settings.card_show_updated.label"
+description_key = "settings.card_show_updated.description"
+default         = false
+
+[[setting]]
 key             = "max_results"
 type            = "int"
 label_key       = "settings.max_results.label"

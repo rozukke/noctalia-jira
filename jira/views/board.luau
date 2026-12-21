@@ -9,22 +9,63 @@ local COLUMN_PADDING = 10
 local SCROLLBAR_GUTTER = 24
 local CARD_PADDING = 12
 local TEXT_SAFETY_MARGIN = 18
+local DONE_DROP_RAIL_WIDTH = 152
 
-local function cardTextWidth(columnCount)
+local function cardTextWidth(columnCount, reservedWidth)
   local cols = math.max(columnCount, 1)
-  local available = PANEL_WIDTH - 2 * PANEL_PADDING - COLUMN_GAP * (cols - 1)
+  local reserved = reservedWidth or 0
+  local available = PANEL_WIDTH - 2 * PANEL_PADDING - reserved - COLUMN_GAP * (cols - 1)
   local colInner = math.floor(available / cols) - 2 * COLUMN_PADDING
   return math.max(90, colInner - SCROLLBAR_GUTTER - 2 * CARD_PADDING - TEXT_SAFETY_MARGIN)
 end
 
-local function priorityColor(priority)
-  local p = string.lower(priority or "")
-  if string.find(p, "highest", 1, true) or string.find(p, "blocker", 1, true) or string.find(p, "critical", 1, true) or string.find(p, "high", 1, true) then
-    return "error"
-  elseif string.find(p, "low", 1, true) then
-    return "on_surface_variant"
+local function priorityStyle(priority)
+  local p = string.lower(noctalia.string.trim(priority or ""))
+  if
+    p == "p0"
+    or p == "p1"
+    or string.find(p, "highest", 1, true)
+    or string.find(p, "blocker", 1, true)
+    or string.find(p, "critical", 1, true)
+    or string.find(p, "high", 1, true)
+  then
+    return "error", "error/0.18"
+  elseif
+    p == "p3"
+    or p == "p4"
+    or p == "p5"
+    or string.find(p, "low", 1, true)
+  then
+    return "on_surface_variant", "surface_container_highest/0.75"
   end
-  return "secondary"
+  return "secondary", "secondary/0.18"
+end
+
+local function badge(text, textColor, fillColor, glyphName, maxWidth)
+  local children = {}
+  if glyphName ~= nil then
+    children[#children + 1] = ui.glyph({
+      name = glyphName,
+      size = 10,
+      color = textColor,
+    })
+  end
+  children[#children + 1] = ui.label({
+    text = text,
+    fontSize = 10,
+    fontWeight = "semibold",
+    color = textColor,
+    maxWidth = maxWidth,
+    maxLines = 1,
+  })
+  return ui.row({
+    gap = 4,
+    align = "center",
+    paddingH = 6,
+    paddingV = 2,
+    radius = 999,
+    fill = fillColor,
+  }, children)
 end
 
 local function buildColumns(issues, configuredColumns)
@@ -64,9 +105,9 @@ local function buildColumns(issues, configuredColumns)
   return columns
 end
 
-local function renderCard(issue, state, actions, textWidth)
+local function renderCard(issue, cardPrefs, state, actions, textWidth)
   local isMoving = state.movingKey == issue.key
-  local footer = {
+  local headerRow = {
     ui.label({
       text = issue.key,
       fontSize = 11,
@@ -76,19 +117,62 @@ local function renderCard(issue, state, actions, textWidth)
     ui.spacer({ flexGrow = 1 }),
   }
 
-  if issue.priority ~= "" then
-    footer[#footer + 1] = ui.label({
-      text = issue.priority,
-      fontSize = 11,
-      color = priorityColor(issue.priority),
-    })
+  if cardPrefs.priority and issue.priority ~= "" then
+    local fg, bg = priorityStyle(issue.priority)
+    headerRow[#headerRow + 1] = badge(issue.priority, fg, bg)
+  end
+
+  local metaChips = {}
+
+  if cardPrefs.release and type(issue.releases) == "table" and #issue.releases > 0 then
+    local relText = issue.releases[1]
+    if #issue.releases > 1 then
+      relText = relText .. " +" .. tostring(#issue.releases - 1)
+    end
+    metaChips[#metaChips + 1] = badge(relText, "tertiary", "tertiary/0.16", "tag", math.max(60, textWidth - 24))
+  end
+
+  if cardPrefs.type and type(issue.issueType) == "string" and issue.issueType ~= "" then
+    metaChips[#metaChips + 1] = badge(issue.issueType, "on_surface_variant", "surface_container_highest/0.7")
+  end
+
+  if cardPrefs.team and type(issue.teamName) == "string" and issue.teamName ~= "" then
+    metaChips[#metaChips + 1] = badge(issue.teamName, "primary", "primary/0.15", "users", math.max(60, textWidth - 24))
+  end
+
+  if cardPrefs.labels and type(issue.labels) == "table" and #issue.labels > 0 then
+    local maxShown = math.min(#issue.labels, 2)
+    for i = 1, maxShown do
+      metaChips[#metaChips + 1] = badge(issue.labels[i], "on_surface_variant", "surface_container_highest/0.65", nil, 80)
+    end
+    if #issue.labels > maxShown then
+      metaChips[#metaChips + 1] = badge("+" .. tostring(#issue.labels - maxShown), "on_surface_variant", "surface_container_highest/0.55")
+    end
+  end
+
+  if cardPrefs.updated and type(issue.updated) == "string" and issue.updated ~= "" then
+    metaChips[#metaChips + 1] = badge(issue.updated, "on_surface_variant", "surface_container_highest/0.5", "clock")
+  end
+
+  local cardChildren = {
+    ui.row({ gap = 6, align = "center", justify = "space_between" }, headerRow),
+    ui.label({
+      text = issue.summary,
+      fontSize = 13,
+      color = "on_surface",
+      maxWidth = textWidth,
+      maxLines = 2,
+    }),
+  }
+
+  if #metaChips > 0 then
+    cardChildren[#cardChildren + 1] = ui.row({ gap = 5, align = "center" }, metaChips)
   end
 
   return ui.row({
     key = "card-" .. issue.key,
     fill = "surface_container_high/0.65",
     radius = 10,
-    clip = true,
     opacity = isMoving and 0.45 or 1,
   }, {
     ui.dragSource({
@@ -103,63 +187,18 @@ local function renderCard(issue, state, actions, textWidth)
         actions.openIssue(issue.key)
       end,
     }, {
-      ui.column({ gap = 6, padding = CARD_PADDING }, {
-        ui.row({ gap = 6, align = "center" }, footer),
-        ui.label({
-          text = issue.summary,
-          fontSize = 13,
-          color = "on_surface",
-          maxWidth = textWidth,
-          maxLines = 2,
-        }),
-      }),
+      ui.column({ gap = 6, padding = CARD_PADDING, flexGrow = 1 }, cardChildren),
     }),
   })
 end
 
-local function renderAddFooter(state, actions)
-  if state.addingTicket then
-    return ui.column({ gap = 6, padding = 6, radius = 8, fill = "surface_container_high/0.6" }, {
-      ui.input({
-        key = "add-ticket-" .. tostring(state.addInputRev),
-        value = state.addDraft or "",
-        placeholder = noctalia.tr("board.add_placeholder"),
-        controlSize = "sm",
-        focus = true,
-        enabled = not state.creatingTicket,
-        onChange = actions.onAddDraftChange,
-        onSubmit = function(text)
-          actions.createTicket(text)
-        end,
-      }),
-      ui.row({ gap = 6, justify = "end", align = "center" }, {
-        ui.button({
-          glyph = "close",
-          variant = "ghost",
-          controlSize = "sm",
-          tooltip = noctalia.tr("action.cancel"),
-          enabled = not state.creatingTicket,
-          onClick = actions.cancelAddTicket,
-        }),
-        ui.button({
-          text = noctalia.tr("action.create"),
-          variant = "primary",
-          controlSize = "sm",
-          enabled = (not state.creatingTicket) and noctalia.string.trim(state.addDraft or "") ~= "",
-          onClick = function()
-            actions.createTicket(state.addDraft or "")
-          end,
-        }),
-      }),
-    })
-  end
-
+local function renderAddFooter(actions)
   return ui.row({ justify = "center" }, {
     ui.button({
       glyph = "plus",
+      text = noctalia.tr("action.add_ticket"),
       variant = "ghost",
       controlSize = "sm",
-      tooltip = noctalia.tr("action.add_ticket"),
       onClick = actions.beginAddTicket,
     }),
   })
@@ -200,16 +239,10 @@ local function isDoneColumn(col, configuredDone)
   return false
 end
 
-local function renderColumnZone(col, showAdd, textWidth, state, actions)
+local function renderColumnZone(col, showAdd, textWidth, cardPrefs, state, actions)
   local cards = {}
   for _, issue in ipairs(col.issues) do
-    cards[#cards + 1] = renderCard(issue, state, actions, textWidth)
-  end
-
-  if #cards == 0 then
-    cards[1] = ui.column({ padding = 12, align = "center" }, {
-      ui.label({ text = "—", fontSize = 12, color = "on_surface_variant" }),
-    })
+    cards[#cards + 1] = renderCard(issue, cardPrefs, state, actions, textWidth)
   end
 
   local colChildren = {
@@ -241,7 +274,7 @@ local function renderColumnZone(col, showAdd, textWidth, state, actions)
   }
 
   if showAdd then
-    colChildren[#colChildren + 1] = renderAddFooter(state, actions)
+    colChildren[#colChildren + 1] = renderAddFooter(actions)
   end
 
   return ui.dropZone({
@@ -258,7 +291,42 @@ local function renderColumnZone(col, showAdd, textWidth, state, actions)
   }, colChildren)
 end
 
-function Board.render(issues, configuredColumns, configuredDone, state, actions)
+local function renderCompactDoneDropZone(col)
+  return ui.dropZone({
+    key = "done-drop-" .. col.name,
+    accepts = { DRAG_TYPE },
+    value = col.name,
+    onDrop = "onIssueDropped",
+    direction = "column",
+    flexGrow = 1,
+    gap = 6,
+    align = "center",
+    justify = "center",
+    padding = 10,
+    radius = 12,
+    fill = "surface_container/0.22",
+    border = "outline/0.55",
+    borderWidth = 1,
+    hitSlop = 6,
+  }, {
+    ui.glyph({
+      name = "circle-check",
+      size = 16,
+      color = "on_surface_variant",
+    }),
+    ui.label({
+      text = col.name,
+      fontSize = 12,
+      fontWeight = "medium",
+      color = "on_surface_variant",
+      maxWidth = DONE_DROP_RAIL_WIDTH - 24,
+      maxLines = 2,
+      textAlign = "center",
+    }),
+  })
+end
+
+function Board.render(issues, configuredColumns, configuredDone, showDone, cardPrefs, state, actions)
   local columns = buildColumns(issues, configuredColumns)
   local activeCols = {}
   local doneCols = {}
@@ -271,26 +339,41 @@ function Board.render(issues, configuredColumns, configuredDone, state, actions)
     end
   end
 
-  local laneCount = #activeCols + (#doneCols > 0 and 1 or 0)
-  local textWidth = cardTextWidth(laneCount)
+  local showDoneLane = showDone == true and #doneCols > 0
+  local showDoneRail = (not showDoneLane) and #doneCols > 0
+  local laneCount = #activeCols + (showDoneLane and 1 or 0)
+  local reservedWidth = showDoneRail and (DONE_DROP_RAIL_WIDTH + COLUMN_GAP) or 0
+  local textWidth = cardTextWidth(laneCount, reservedWidth)
   local colNodes = {}
 
   for idx, col in ipairs(activeCols) do
-    colNodes[#colNodes + 1] = renderColumnZone(col, idx == 1, textWidth, state, actions)
+    colNodes[#colNodes + 1] = renderColumnZone(col, idx == 1, textWidth, cardPrefs, state, actions)
   end
 
-  if #doneCols == 1 then
-    colNodes[#colNodes + 1] = renderColumnZone(doneCols[1], #activeCols == 0, textWidth, state, actions)
-  elseif #doneCols > 1 then
-    local stackedZones = {}
+  if showDoneLane then
+    if #doneCols == 1 then
+      colNodes[#colNodes + 1] = renderColumnZone(doneCols[1], #activeCols == 0, textWidth, cardPrefs, state, actions)
+    else
+      local stackedZones = {}
+      for _, col in ipairs(doneCols) do
+        stackedZones[#stackedZones + 1] = renderColumnZone(col, false, textWidth, cardPrefs, state, actions)
+      end
+      colNodes[#colNodes + 1] = ui.column({
+        key = "col-done-stack",
+        flexGrow = 1,
+        gap = COLUMN_GAP,
+      }, stackedZones)
+    end
+  elseif showDoneRail then
+    local dropTargets = {}
     for _, col in ipairs(doneCols) do
-      stackedZones[#stackedZones + 1] = renderColumnZone(col, false, textWidth, state, actions)
+      dropTargets[#dropTargets + 1] = renderCompactDoneDropZone(col)
     end
     colNodes[#colNodes + 1] = ui.column({
-      key = "col-done-stack",
-      flexGrow = 1,
+      key = "done-drop-rail",
+      width = DONE_DROP_RAIL_WIDTH,
       gap = COLUMN_GAP,
-    }, stackedZones)
+    }, dropTargets)
   end
 
   return ui.row({ flexGrow = 1, gap = COLUMN_GAP }, colNodes)
