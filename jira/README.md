@@ -35,8 +35,8 @@ Configure under **Settings → Plugins → Jira** or `[plugin_settings."rozukke/
 | `default_view` | `select` | `"board"` | Initial view when opening the panel (`"board"` or `"list"`). |
 | `default_issue_type` | `string` | `"Task"` | Issue type used when quick-creating a ticket from the board. |
 | `create_custom_fields` | `string_map` | `{}` | Extra `--custom key=value` pairs passed to `jira issue create`. |
-| `team_field` | `string` | `"customfield_10001"` | Custom field ID in Jira issue JSON holding the Team object. |
-| `team_custom_key` | `string` | `"team"` | Custom field name passed via `--custom <key>=<team-id>` to `jira issue create`. |
+| `teams` | `string_map` | `{}` | Map of Team display name to Jira Team UUID (from `.../jira/people/team/<uuid>`). Populates the Create Ticket and Detail Team dropdowns and auto-selects when the team name matches the sprint name. |
+| `team_custom_key` | `string` | `"team"` | Custom field name passed via `--custom <key>=<team-id>` to `jira issue create` / `edit`. |
 | `card_show_priority` | `bool` | `true` | Show priority badge on Kanban cards. |
 | `card_show_release` | `bool` | `true` | Show fix version / release badge on Kanban cards. |
 | `card_show_type` | `bool` | `false` | Show issue type badge on Kanban cards. |

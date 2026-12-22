@@ -63,11 +63,11 @@ description_key = "settings.create_custom_fields.description"
 default         = {}
 
 [[setting]]
-key             = "team_field"
-type            = "string"
-label_key       = "settings.team_field.label"
-description_key = "settings.team_field.description"
-default         = "customfield_10001"
+key             = "teams"
+type            = "string_map"
+label_key       = "settings.teams.label"
+description_key = "settings.teams.description"
+default         = {}
 
 [[setting]]
 key             = "team_custom_key"

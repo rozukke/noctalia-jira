@@ -34,23 +34,6 @@ function CreateDialog.render(state, actions)
 
   local canSubmit = (not busy) and noctalia.string.trim(state.addDraft or "") ~= ""
 
-  local teamHeaderChildren = {
-    ui.label({
-      text = tr("create.team"),
-      fontSize = 12,
-      fontWeight = "semibold",
-      color = "on_surface_variant",
-      flexGrow = 1,
-    }),
-  }
-  if state.createTeamsLoading then
-    teamHeaderChildren[#teamHeaderChildren + 1] = ui.label({
-      text = tr("create.teams_loading"),
-      fontSize = 11,
-      color = "on_surface_variant",
-    })
-  end
-
   local card = ui.column({
     width = 560,
     gap = 14,
@@ -142,7 +125,12 @@ function CreateDialog.render(state, actions)
         }),
       }),
       ui.column({ gap = 6, flexGrow = 1 }, {
-        ui.row({ gap = 6, align = "center" }, teamHeaderChildren),
+        ui.label({
+          text = tr("create.team"),
+          fontSize = 12,
+          fontWeight = "semibold",
+          color = "on_surface_variant",
+        }),
         ui.select({
           key = "create-team-select",
           options = teamLabels,

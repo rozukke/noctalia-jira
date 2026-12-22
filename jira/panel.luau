@@ -20,6 +20,7 @@ local state = {
   detailSaving = false,
   sprintMoving = false,
   releaseSaving = false,
+  teamSaving = false,
   releasesByProject = {},
   commentSaving = false,
   movingKey = nil,
@@ -36,8 +37,8 @@ local state = {
   createSprintId = nil,
   createSprintLabel = "",
   createTeams = {},
-  createTeamsLoading = false,
   createTeamId = "",
+  discoveredTeams = type(savedPrefs.discovered_teams) == "table" and savedPrefs.discovered_teams or {},
   lastTeamId = type(savedPrefs.last_team_id) == "string" and savedPrefs.last_team_id or "",
 }
 
@@ -212,6 +213,28 @@ end
 
 local render
 
+local function recordDiscoveredTeam(teamId, teamName)
+  if type(teamId) ~= "string" or teamId == "" or type(teamName) ~= "string" or teamName == "" then
+    return false
+  end
+  if state.discoveredTeams[teamId] == teamName then
+    return false
+  end
+  state.discoveredTeams[teamId] = teamName
+  Prefs.patch({ discovered_teams = state.discoveredTeams })
+  return true
+end
+
+local function allKnownTeams()
+  local discovered = {}
+  for id, name in pairs(state.discoveredTeams) do
+    if type(id) == "string" and id ~= "" and type(name) == "string" and name ~= "" then
+      discovered[#discovered + 1] = { id = id, name = name }
+    end
+  end
+  return mergeTeams(Jira.getConfiguredTeams(), discovered)
+end
+
 local function refreshDetail(key)
   state.detailLoading = true
   render()
@@ -226,6 +249,7 @@ local function refreshDetail(key)
       return
     end
     state.detailIssue = fullIssue
+    recordDiscoveredTeam(fullIssue.teamId, fullIssue.teamName)
     state.descDraft = fullIssue.description or ""
     state.descInputRev += 1
     render()
@@ -329,7 +353,17 @@ local function mergeTeams(primary, secondary)
   return order
 end
 
-local function pickDefaultTeamId(teams)
+local function pickDefaultTeamId(teams, sprintLabel)
+  -- First, prefer a team whose name appears in the selected sprint name (e.g. "ViDAR Gimbal | 2026 S25").
+  if type(sprintLabel) == "string" and sprintLabel ~= "" then
+    local lowerSprint = string.lower(sprintLabel)
+    for _, t in ipairs(teams) do
+      if type(t.name) == "string" and t.name ~= "" and string.find(lowerSprint, string.lower(t.name), 1, true) then
+        return t.id
+      end
+    end
+  end
+
   local teamCustomKey = noctalia.getConfig("team_custom_key")
   if type(teamCustomKey) ~= "string" or noctalia.string.trim(teamCustomKey) == "" then
     teamCustomKey = "team"
@@ -388,6 +422,7 @@ local actions = {
     state.detailIssue = base
     state.sprintMoving = false
     state.releaseSaving = false
+    state.teamSaving = false
     state.descMode = "edit"
     state.descDraft = base and base.description or ""
     state.descInputRev += 1
@@ -403,6 +438,7 @@ local actions = {
     state.detailLoading = false
     state.sprintMoving = false
     state.releaseSaving = false
+    state.teamSaving = false
     render()
   end,
 
@@ -411,6 +447,36 @@ local actions = {
   end,
 
   moveIssue = moveIssue,
+
+  setIssueTeam = function(key, teamId, teamName)
+    if state.teamSaving or type(teamId) ~= "string" or teamId == "" then
+      return
+    end
+    local prevTeamId = state.detailIssue and state.detailIssue.teamId or ""
+    local prevTeamName = state.detailIssue and state.detailIssue.teamName or ""
+    if state.detailIssue ~= nil and state.detailIssue.key == key then
+      state.detailIssue.teamId = teamId
+      state.detailIssue.teamName = teamName or teamId
+    end
+    state.teamSaving = true
+    render()
+
+    Jira.setIssueTeam(key, teamId, function(ok, err)
+      state.teamSaving = false
+      if not ok then
+        if state.detailIssue ~= nil and state.detailIssue.key == key then
+          state.detailIssue.teamId = prevTeamId
+          state.detailIssue.teamName = prevTeamName
+        end
+        notifyErr(err or "Failed to update team.")
+        render()
+        return
+      end
+      notifyInfo(noctalia.tr("status.updated_team", { key = key, team = teamName or teamId }))
+      triggerRefresh()
+      render()
+    end)
+  end,
 
   setIssueRelease = function(key, currentReleases, newRelease)
     if state.releaseSaving then
@@ -566,29 +632,36 @@ local actions = {
   beginAddTicket = function()
     local selectedSprint = noctalia.state.get("selected_sprint")
     local numericSprint = (type(selectedSprint) == "string" and string.match(selectedSprint, "^%d+$")) and selectedSprint or nil
-    local initialTeams = mergeTeams(Jira.extractTeamsFromIssues(boardIssues()), Jira.extractTeamsFromIssues(allIssues()))
+    local sprintLabel = numericSprint and sprintNameById(numericSprint) or ""
+    local teams = allKnownTeams()
 
     state.addingTicket = true
     state.addDraft = ""
     state.addInputRev += 1
     state.createIssueType = noctalia.getConfig("default_issue_type") or "Task"
     state.createSprintId = numericSprint
-    state.createSprintLabel = numericSprint and sprintNameById(numericSprint) or ""
-    state.createTeams = initialTeams
-    state.createTeamId = pickDefaultTeamId(initialTeams)
-    state.createTeamsLoading = numericSprint ~= nil
+    state.createSprintLabel = sprintLabel
+    state.createTeams = teams
+    state.createTeamId = pickDefaultTeamId(teams, sprintLabel)
     render()
 
-    if numericSprint ~= nil then
-      Jira.listSprintTeams(numericSprint, function(sprintTeams, _err)
-        if not state.addingTicket or state.createSprintId ~= numericSprint then
+    -- `jira issue list --raw` strips customfield_*, but `jira issue view --raw`
+    -- returns the verbatim Jira API JSON including Team. Sample a board issue to
+    -- auto-discover the sprint's team if not already known.
+    local boardList = boardIssues()
+    if #boardList > 0 and type(boardList[1].key) == "string" and boardList[1].key ~= "" then
+      Jira.viewIssue(boardList[1].key, function(fullIssue, _err)
+        if fullIssue == nil or type(fullIssue.teamId) ~= "string" or fullIssue.teamId == "" then
           return
         end
-        state.createTeamsLoading = false
-        local merged = mergeTeams(sprintTeams, state.createTeams)
-        state.createTeams = merged
+        recordDiscoveredTeam(fullIssue.teamId, fullIssue.teamName)
+        if not state.addingTicket then
+          return
+        end
+        local updated = allKnownTeams()
+        state.createTeams = updated
         if state.createTeamId == "" then
-          state.createTeamId = pickDefaultTeamId(merged)
+          state.createTeamId = fullIssue.teamId
         end
         render()
       end)
@@ -598,7 +671,6 @@ local actions = {
   cancelAddTicket = function()
     state.addingTicket = false
     state.addDraft = ""
-    state.createTeamsLoading = false
     state.addInputRev += 1
     render()
   end,
@@ -805,11 +877,12 @@ render = function()
     local sprints = noctalia.state.get("sprints")
     local projKey = (type(detailIssue.project) == "string" and detailIssue.project ~= "") and detailIssue.project or "DEFAULT"
     local releases = state.releasesByProject[projKey] or {}
+    local teams = allKnownTeams()
     local children = {}
     if banner ~= nil then
       children[#children + 1] = banner
     end
-    children[#children + 1] = DetailView.render(detailIssue, sprints, releases, state, actions)
+    children[#children + 1] = DetailView.render(detailIssue, sprints, releases, teams, state, actions)
     panel.render(ui.column({ padding = 16, gap = 12, flexGrow = 1 }, children))
     return
   end

@@ -5,8 +5,8 @@ local function tr(key)
   return noctalia.tr(key)
 end
 
-function Detail.render(issue, sprints, releases, state, actions)
-  local busy = state.detailSaving == true or state.sprintMoving == true or state.releaseSaving == true
+function Detail.render(issue, sprints, releases, teams, state, actions)
+  local busy = state.detailSaving == true or state.sprintMoving == true or state.releaseSaving == true or state.teamSaving == true
 
   local headerRow = ui.row({ gap = 8, align = "center" }, {
     ui.button({
@@ -129,31 +129,57 @@ function Detail.render(issue, sprints, releases, state, actions)
     end,
   })
 
-  local hasTeam = type(issue.teamName) == "string" and issue.teamName ~= ""
-  infoBarChildren[#infoBarChildren + 1] = ui.row({
-    gap = 6,
-    align = "center",
-    paddingH = 8,
-    paddingV = 4,
-    radius = 8,
-    fill = hasTeam and "primary/0.14" or "surface_container_high/0.45",
-  }, {
-    ui.glyph({ name = "users", size = 13, color = hasTeam and "primary" or "on_surface_variant" }),
-    ui.label({
+  local teamLabels = {}
+  local teamIds = {}
+  local seenTeam = {}
+  local currentTeamId = type(issue.teamId) == "string" and issue.teamId or ""
+  local selectedTeamIdx = -1
+
+  if type(teams) == "table" then
+    for _, t in ipairs(teams) do
+      if type(t) == "table" and type(t.id) == "string" and t.id ~= "" and not seenTeam[t.id] then
+        seenTeam[t.id] = true
+        teamLabels[#teamLabels + 1] = t.name
+        teamIds[#teamIds + 1] = t.id
+        if t.id == currentTeamId then
+          selectedTeamIdx = #teamIds - 1
+        end
+      end
+    end
+  end
+
+  if currentTeamId ~= "" and not seenTeam[currentTeamId] and type(issue.teamName) == "string" and issue.teamName ~= "" then
+    teamLabels[#teamLabels + 1] = issue.teamName
+    teamIds[#teamIds + 1] = currentTeamId
+    selectedTeamIdx = #teamIds - 1
+  end
+
+  if #teamIds > 0 then
+    infoBarChildren[#infoBarChildren + 1] = ui.glyph({ name = "users", size = 14, color = "primary" })
+    infoBarChildren[#infoBarChildren + 1] = ui.label({
       text = tr("detail.team") .. ":",
       fontSize = 12,
       fontWeight = "semibold",
       color = "on_surface_variant",
-    }),
-    ui.label({
-      text = hasTeam and issue.teamName or tr("detail.none"),
-      fontSize = 12,
-      fontWeight = hasTeam and "semibold" or "normal",
-      color = hasTeam and "primary" or "on_surface_variant",
-      maxWidth = 220,
-      maxLines = 1,
-    }),
-  })
+    })
+    infoBarChildren[#infoBarChildren + 1] = ui.select({
+      key = "detail-team-select-" .. issue.key,
+      options = teamLabels,
+      selectedIndex = selectedTeamIdx,
+      placeholder = tr("detail.no_team"),
+      controlSize = "sm",
+      width = 200,
+      enabled = not busy,
+      onChange = function(idx)
+        local luaIndex = (tonumber(idx) or 0) + 1
+        local pickedId = teamIds[luaIndex]
+        local pickedName = teamLabels[luaIndex]
+        if pickedId ~= nil and pickedId ~= currentTeamId then
+          actions.setIssueTeam(issue.key, pickedId, pickedName)
+        end
+      end,
+    })
+  end
 
   infoBarChildren[#infoBarChildren + 1] = ui.spacer({ flexGrow = 1 })
 

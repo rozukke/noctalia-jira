@@ -224,21 +224,6 @@ local function extractTeamFromTable(val)
 end
 
 local function extractTeam(fields)
-  local configuredField = noctalia.getConfig("team_field")
-  if type(configuredField) == "string" then
-    configuredField = noctalia.string.trim(configuredField)
-  else
-    configuredField = "customfield_10001"
-  end
-
-  if configuredField ~= "" and fields[configuredField] ~= nil then
-    local id, name = extractTeamFromTable(fields[configuredField])
-    if id ~= nil then
-      return id, name
-    end
-  end
-
-  -- Fallback: auto-detect Jira Cloud team custom field (has id, name/title, and isShared).
   for k, v in pairs(fields) do
     if type(k) == "string" and string.sub(k, 1, 12) == "customfield_" and type(v) == "table" and v.isShared ~= nil then
       local id, name = extractTeamFromTable(v)
@@ -905,22 +890,59 @@ function Jira.addIssueToSprint(sprintId, issueKey, callback)
   end)
 end
 
-function Jira.listSprintTeams(sprintId, callback)
-  if not Jira.isAvailable() then
-    callback({}, nil)
-    return false
+function Jira.getConfiguredTeams()
+  local raw = noctalia.getConfig("teams")
+  local list = {}
+  if type(raw) == "table" then
+    for name, id in pairs(raw) do
+      local n = noctalia.string.trim(tostring(name or ""))
+      local v = noctalia.string.trim(tostring(id or ""))
+      if n ~= "" and v ~= "" then
+        list[#list + 1] = { id = v, name = n }
+      end
+    end
   end
-  if type(sprintId) ~= "string" or not string.match(sprintId, "^%d+$") then
-    callback({}, nil)
+  table.sort(list, function(a, b)
+    return string.lower(a.name) < string.lower(b.name)
+  end)
+  return list
+end
+
+function Jira.setIssueTeam(key, teamId, callback)
+  if not Jira.isAvailable() then
+    callback(false, noctalia.tr("status.missing_cli"))
     return false
   end
 
-  return Jira.listIssues("sprint = " .. sprintId, 50, function(issues, err)
-    if err ~= nil or type(issues) ~= "table" then
-      callback({}, err)
+  local id = noctalia.string.trim(tostring(teamId or ""))
+  if id == "" then
+    callback(false, "No team selected.")
+    return false
+  end
+
+  local customKey = noctalia.getConfig("team_custom_key")
+  if type(customKey) ~= "string" or noctalia.string.trim(customKey) == "" then
+    customKey = "team"
+  else
+    customKey = noctalia.string.trim(customKey)
+  end
+
+  local argv = {
+    Jira.binary(),
+    "issue",
+    "edit",
+    key,
+    "--custom",
+    customKey .. "=" .. id,
+    "--no-input",
+  }
+
+  return noctalia.runAsync(argv, function(result)
+    if result.exitCode ~= 0 then
+      callback(false, Jira.cleanError(result))
       return
     end
-    callback(Jira.extractTeamsFromIssues(issues), nil)
+    callback(true, nil)
   end)
 end
 
