@@ -213,6 +213,35 @@ end
 
 local render
 
+local function mergeTeams(primary, secondary)
+  local byId = {}
+  local order = {}
+  local function addList(list)
+    if type(list) ~= "table" then
+      return
+    end
+    for _, t in ipairs(list) do
+      if type(t) == "table" and type(t.id) == "string" and t.id ~= "" and type(t.name) == "string" and t.name ~= "" then
+        if byId[t.id] == nil then
+          byId[t.id] = { id = t.id, name = t.name, count = t.count or 0 }
+          order[#order + 1] = byId[t.id]
+        else
+          byId[t.id].count += (t.count or 0)
+        end
+      end
+    end
+  end
+  addList(primary)
+  addList(secondary)
+  table.sort(order, function(a, b)
+    if a.count ~= b.count then
+      return a.count > b.count
+    end
+    return string.lower(a.name) < string.lower(b.name)
+  end)
+  return order
+end
+
 local function recordDiscoveredTeam(teamId, teamName)
   if type(teamId) ~= "string" or teamId == "" or type(teamName) ~= "string" or teamName == "" then
     return false
@@ -322,35 +351,6 @@ end
 -- Named global callback required by ui.dropZone's onDrop
 function onIssueDropped(issueKey, targetStatus)
   moveIssue(issueKey, targetStatus)
-end
-
-local function mergeTeams(primary, secondary)
-  local byId = {}
-  local order = {}
-  local function addList(list)
-    if type(list) ~= "table" then
-      return
-    end
-    for _, t in ipairs(list) do
-      if type(t) == "table" and type(t.id) == "string" and t.id ~= "" and type(t.name) == "string" and t.name ~= "" then
-        if byId[t.id] == nil then
-          byId[t.id] = { id = t.id, name = t.name, count = t.count or 0 }
-          order[#order + 1] = byId[t.id]
-        else
-          byId[t.id].count += (t.count or 0)
-        end
-      end
-    end
-  end
-  addList(primary)
-  addList(secondary)
-  table.sort(order, function(a, b)
-    if a.count ~= b.count then
-      return a.count > b.count
-    end
-    return string.lower(a.name) < string.lower(b.name)
-  end)
-  return order
 end
 
 local function pickDefaultTeamId(teams, sprintLabel)
