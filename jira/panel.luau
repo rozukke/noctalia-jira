@@ -304,6 +304,11 @@ local function moveIssue(key, targetStatus)
   state.movingKey = key
   noctalia.state.set("issues", updatedAll)
   noctalia.state.set("board_issues", updatedBoard)
+  local activeSprintList = noctalia.state.get("active_sprint_issues")
+  if type(activeSprintList) == "table" then
+    local updatedActive = patchIssueStatusInList(activeSprintList, key, target)
+    noctalia.state.set("active_sprint_issues", updatedActive)
+  end
   if state.detailIssue ~= nil and state.detailIssue.key == key then
     state.detailIssue.status = target
     state.detailIssue.isDone = isDoneStatusName(target)
@@ -618,6 +623,14 @@ local actions = {
     end
   end,
 
+  copyKey = function(key)
+    if type(key) ~= "string" or key == "" then
+      return
+    end
+    noctalia.copyToClipboard(key, "text/plain")
+    notifyInfo(noctalia.tr("status.copied_key", { key = key }))
+  end,
+
   copyLink = function(key)
     Jira.getIssueUrl(key, function(url, err)
       if err ~= nil or url == nil then
@@ -788,6 +801,52 @@ local function syncErrorBanner(syncErr)
       maxLines = 2,
       flexGrow = 1,
     }),
+  })
+end
+
+local function buildBoardPicker()
+  if state.view ~= "board" or noctalia.getConfig("show_board_switcher") ~= true then
+    return nil
+  end
+  local boards = noctalia.state.get("boards")
+  if type(boards) ~= "table" or #boards <= 1 then
+    return nil
+  end
+
+  local selectedId = noctalia.state.get("selected_board_id")
+  if type(selectedId) ~= "string" or selectedId == "" then
+    selectedId = "DEFAULT"
+  end
+
+  local labels = { noctalia.tr("filter.default_board") }
+  local ids = { "DEFAULT" }
+  local selectedIndex = 0
+
+  for _, b in ipairs(boards) do
+    local label = b.name
+    if type(b.boardType) == "string" and b.boardType ~= "" then
+      label = b.name .. " (" .. b.boardType .. ")"
+    end
+    labels[#labels + 1] = label
+    ids[#ids + 1] = b.id
+    if b.id == selectedId then
+      selectedIndex = #ids - 1
+    end
+  end
+
+  return ui.select({
+    key = "board-select",
+    options = labels,
+    selectedIndex = selectedIndex,
+    controlSize = "sm",
+    width = 210,
+    onChange = function(idx)
+      local luaIndex = (tonumber(idx) or 0) + 1
+      local picked = ids[luaIndex]
+      if picked ~= nil and picked ~= selectedId then
+        noctalia.state.set("selected_board_id", picked)
+      end
+    end,
   })
 end
 
@@ -1023,6 +1082,11 @@ render = function()
   })
   subBarChildren[#subBarChildren + 1] = ui.spacer({ flexGrow = 1 })
 
+  local boardPicker = buildBoardPicker()
+  if boardPicker ~= nil then
+    subBarChildren[#subBarChildren + 1] = boardPicker
+  end
+
   local sprintPicker = buildSprintPicker()
   if sprintPicker ~= nil then
     subBarChildren[#subBarChildren + 1] = sprintPicker
@@ -1059,6 +1123,8 @@ end
 
 noctalia.state.watch("issues", render)
 noctalia.state.watch("board_issues", render)
+noctalia.state.watch("boards", render)
+noctalia.state.watch("selected_board_id", render)
 noctalia.state.watch("sprints", render)
 noctalia.state.watch("selected_sprint", render)
 noctalia.state.watch("show_done_list", render)

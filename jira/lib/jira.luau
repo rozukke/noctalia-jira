@@ -460,14 +460,252 @@ local function splitTabs(line)
   return parts
 end
 
+local function splitTabRuns(line)
+  local parts = {}
+  local pos = 1
+  local len = #line
+  while pos <= len do
+    local t1, t2 = string.find(line, "\t+", pos)
+    if t1 == nil then
+      parts[#parts + 1] = string.sub(line, pos)
+      break
+    end
+    parts[#parts + 1] = string.sub(line, pos, t1 - 1)
+    pos = t2 + 1
+  end
+  return parts
+end
+
+function Jira.binary()
+  local bin = noctalia.getConfig("jira_bin")
+  if type(bin) == "string" and noctalia.string.trim(bin) ~= "" then
+    return noctalia.string.trim(bin)
+  end
+  return "jira"
+end
+
+function Jira.isAvailable()
+  local bin = Jira.binary()
+  if string.find(bin, "/", 1, true) then
+    return noctalia.fileExists(bin)
+  end
+  return noctalia.commandExists(bin)
+end
+
+function Jira.baseConfigPath()
+  local configured = noctalia.getConfig("jira_config")
+  if type(configured) == "string" and noctalia.string.trim(configured) ~= "" then
+    return noctalia.expandPath(noctalia.string.trim(configured))
+  end
+  local envCfg = noctalia.getenv("JIRA_CONFIG_FILE")
+  if type(envCfg) == "string" and noctalia.string.trim(envCfg) ~= "" then
+    return noctalia.expandPath(noctalia.string.trim(envCfg))
+  end
+  return noctalia.expandPath("~/.config/.jira/.config.yml")
+end
+
+local function activeBoardId()
+  local fromState = noctalia.state.get("selected_board_id")
+  if type(fromState) == "string" then
+    local trimmed = noctalia.string.trim(fromState)
+    if string.match(trimmed, "^%d+$") then
+      return trimmed
+    elseif trimmed == "DEFAULT" then
+      return ""
+    end
+  end
+  local fromCfg = noctalia.getConfig("board_id")
+  if type(fromCfg) == "string" then
+    local trimmed = noctalia.string.trim(fromCfg)
+    if string.match(trimmed, "^%d+$") then
+      return trimmed
+    end
+  end
+  return ""
+end
+
+local function findBoardMeta(boardId)
+  local boards = noctalia.state.get("boards")
+  if type(boards) == "table" then
+    for _, b in ipairs(boards) do
+      if type(b) == "table" and b.id == boardId then
+        return b
+      end
+    end
+  end
+  return nil
+end
+
+local function rewriteBoardYaml(yaml, boardId, meta)
+  local out = {}
+  local inBoard = false
+  local replacedId = false
+  local replacedName = false
+  local replacedType = false
+  local boardIndent = "    "
+
+  for line in string.gmatch(yaml .. "\n", "(.-)\n") do
+    if string.match(line, "^board:%s*$") then
+      inBoard = true
+      out[#out + 1] = line
+    elseif inBoard then
+      if string.match(line, "^%S") then
+        if not replacedId then
+          out[#out + 1] = boardIndent .. "id: " .. boardId
+          replacedId = true
+        end
+        inBoard = false
+        out[#out + 1] = line
+      else
+        local indent = string.match(line, "^(%s+)")
+        if indent then
+          boardIndent = indent
+        end
+        if string.match(line, "^%s+id:%s*") then
+          out[#out + 1] = boardIndent .. "id: " .. boardId
+          replacedId = true
+        elseif meta ~= nil and type(meta.name) == "string" and meta.name ~= "" and string.match(line, "^%s+name:%s*") then
+          local safeName = string.gsub(meta.name, "'", "''")
+          out[#out + 1] = boardIndent .. "name: '" .. safeName .. "'"
+          replacedName = true
+        elseif meta ~= nil and type(meta.boardType) == "string" and meta.boardType ~= "" and string.match(line, "^%s+type:%s*") then
+          out[#out + 1] = boardIndent .. "type: " .. meta.boardType
+          replacedType = true
+        else
+          out[#out + 1] = line
+        end
+      end
+    else
+      out[#out + 1] = line
+    end
+  end
+
+  if inBoard and not replacedId then
+    out[#out + 1] = boardIndent .. "id: " .. boardId
+    replacedId = true
+  end
+
+  if not replacedId then
+    out[#out + 1] = "board:"
+    out[#out + 1] = "    id: " .. boardId
+    if meta ~= nil and type(meta.name) == "string" and meta.name ~= "" and not replacedName then
+      local safeName = string.gsub(meta.name, "'", "''")
+      out[#out + 1] = "    name: '" .. safeName .. "'"
+    end
+    if meta ~= nil and type(meta.boardType) == "string" and meta.boardType ~= "" and not replacedType then
+      out[#out + 1] = "    type: " .. meta.boardType
+    end
+  end
+
+  return table.concat(out, "\n")
+end
+
+local lastCachedKey = nil
+local lastCachedPath = nil
+
+function Jira.effectiveConfigPath(useBaseOnly)
+  local basePath = Jira.baseConfigPath()
+  local explicitBase = noctalia.getConfig("jira_config")
+  local hasExplicitBase = type(explicitBase) == "string" and noctalia.string.trim(explicitBase) ~= ""
+
+  if useBaseOnly then
+    return hasExplicitBase and basePath or nil
+  end
+
+  local boardId = activeBoardId()
+  if boardId == "" then
+    return hasExplicitBase and basePath or nil
+  end
+
+  local dataDir = noctalia.pluginDataDir()
+  if type(dataDir) ~= "string" or dataDir == "" then
+    return hasExplicitBase and basePath or nil
+  end
+
+  local meta = findBoardMeta(boardId)
+  local cacheKey = basePath .. "|" .. boardId .. "|" .. (meta and meta.name or "") .. "|" .. (meta and meta.boardType or "")
+  local cachedPath = dataDir .. "/jira-board-" .. boardId .. ".yml"
+  if lastCachedKey == cacheKey and lastCachedPath == cachedPath and noctalia.fileExists(cachedPath) then
+    return cachedPath
+  end
+
+  local raw = noctalia.readFile(basePath)
+  if type(raw) ~= "string" or raw == "" then
+    return hasExplicitBase and basePath or nil
+  end
+
+  local updated = rewriteBoardYaml(raw, boardId, meta)
+  if noctalia.writeFile(cachedPath, updated) then
+    lastCachedKey = cacheKey
+    lastCachedPath = cachedPath
+    return cachedPath
+  end
+
+  return hasExplicitBase and basePath or nil
+end
+
+function Jira.argv(args, useBaseOnly)
+  local out = { Jira.binary() }
+  local cfgPath = Jira.effectiveConfigPath(useBaseOnly)
+  if type(cfgPath) == "string" and cfgPath ~= "" then
+    out[#out + 1] = "-c"
+    out[#out + 1] = cfgPath
+  end
+  for _, a in ipairs(args) do
+    out[#out + 1] = a
+  end
+  return out
+end
+
+function Jira.listBoards(callback)
+  if not Jira.isAvailable() then
+    callback({}, nil)
+    return false
+  end
+
+  local argv = Jira.argv({ "board", "list" }, true)
+  return noctalia.runAsync(argv, function(result)
+    if result.exitCode ~= 0 then
+      callback({}, Jira.cleanError(result))
+      return
+    end
+
+    local boards = {}
+    local seen = {}
+    local out = result.stdout or ""
+    for line in string.gmatch(out, "[^\r\n]+") do
+      local cleaned = stripAnsi(line)
+      if cleaned ~= "" then
+        local cols = splitTabRuns(cleaned)
+        local id = noctalia.string.trim(cols[1] or "")
+        local name = noctalia.string.trim(cols[2] or "")
+        local bType = string.lower(noctalia.string.trim(cols[3] or ""))
+        if string.match(id, "^%d+$") and name ~= "" and not seen[id] then
+          seen[id] = true
+          boards[#boards + 1] = {
+            id = id,
+            name = name,
+            boardType = bType,
+          }
+        end
+      end
+    end
+
+    table.sort(boards, function(a, b)
+      return compareNatural(a.name, b.name)
+    end)
+
+    callback(boards, nil)
+  end)
+end
+
 function Jira.listSprints(callback)
   if not Jira.isAvailable() then
     callback({}, nil)
     return false
   end
 
-  local argv = {
-    Jira.binary(),
+  local argv = Jira.argv({
     "sprint",
     "list",
     "--table",
@@ -478,7 +716,7 @@ function Jira.listSprints(callback)
     "id,name,state,start",
     "--state",
     "active,future,closed",
-  }
+  })
 
   return noctalia.runAsync(argv, function(result)
     if result.exitCode ~= 0 then
@@ -576,22 +814,6 @@ function Jira.listSprints(callback)
   end)
 end
 
-function Jira.binary()
-  local bin = noctalia.getConfig("jira_bin")
-  if type(bin) == "string" and noctalia.string.trim(bin) ~= "" then
-    return noctalia.string.trim(bin)
-  end
-  return "jira"
-end
-
-function Jira.isAvailable()
-  local bin = Jira.binary()
-  if string.find(bin, "/", 1, true) then
-    return noctalia.fileExists(bin)
-  end
-  return noctalia.commandExists(bin)
-end
-
 function Jira.listIssues(jql, maxResults, callback)
   if not Jira.isAvailable() then
     callback(nil, noctalia.tr("status.missing_cli"))
@@ -600,8 +822,7 @@ function Jira.listIssues(jql, maxResults, callback)
 
   local limit = math.clamp(math.floor(tonumber(maxResults) or 50), 1, 100)
   local query = noctalia.string.trim(tostring(jql or ""))
-  local argv = {
-    Jira.binary(),
+  local args = {
     "issue",
     "list",
     "--raw",
@@ -609,9 +830,10 @@ function Jira.listIssues(jql, maxResults, callback)
     "0:" .. tostring(limit),
   }
   if query ~= "" then
-    argv[#argv + 1] = "-q"
-    argv[#argv + 1] = query
+    args[#args + 1] = "-q"
+    args[#args + 1] = query
   end
+  local argv = Jira.argv(args)
 
   return noctalia.runAsync(argv, function(result)
     if result.exitCode ~= 0 then
@@ -657,15 +879,14 @@ function Jira.viewIssue(key, callback)
     return false
   end
 
-  local argv = {
-    Jira.binary(),
+  local argv = Jira.argv({
     "issue",
     "view",
     key,
     "--raw",
     "--comments",
     "15",
-  }
+  })
 
   return noctalia.runAsync(argv, function(result)
     if result.exitCode ~= 0 then
@@ -692,13 +913,12 @@ function Jira.moveIssue(key, targetStatus, callback)
     return false
   end
 
-  local argv = {
-    Jira.binary(),
+  local argv = Jira.argv({
     "issue",
     "move",
     key,
     targetStatus,
-  }
+  })
 
   return noctalia.runAsync(argv, function(result)
     if result.exitCode ~= 0 then
@@ -715,15 +935,14 @@ function Jira.editDescription(key, body, callback)
     return false
   end
 
-  local argv = {
-    Jira.binary(),
+  local argv = Jira.argv({
     "issue",
     "edit",
     key,
     "--body",
     body,
     "--no-input",
-  }
+  })
 
   return noctalia.runAsync(argv, function(result)
     if result.exitCode ~= 0 then
@@ -740,15 +959,14 @@ function Jira.addComment(key, body, callback)
     return false
   end
 
-  local argv = {
-    Jira.binary(),
+  local argv = Jira.argv({
     "issue",
     "comment",
     "add",
     key,
     body,
     "--no-input",
-  }
+  })
 
   return noctalia.runAsync(argv, function(result)
     if result.exitCode ~= 0 then
@@ -763,7 +981,7 @@ function Jira.openInBrowser(key)
   if not Jira.isAvailable() then
     return false
   end
-  return noctalia.runAsync({ Jira.binary(), "open", key })
+  return noctalia.runAsync(Jira.argv({ "open", key }))
 end
 
 function Jira.getIssueUrl(key, callback)
@@ -771,7 +989,7 @@ function Jira.getIssueUrl(key, callback)
     callback(nil, noctalia.tr("status.missing_cli"))
     return false
   end
-  return noctalia.runAsync({ Jira.binary(), "open", key, "--no-browser" }, function(result)
+  return noctalia.runAsync(Jira.argv({ "open", key, "--no-browser" }), function(result)
     if result.exitCode ~= 0 then
       callback(nil, Jira.cleanError(result))
       return
@@ -797,7 +1015,7 @@ function Jira.getMe(callback)
     callback(nil, noctalia.tr("status.missing_cli"))
     return false
   end
-  return noctalia.runAsync({ Jira.binary(), "me" }, function(result)
+  return noctalia.runAsync(Jira.argv({ "me" }), function(result)
     if result.exitCode ~= 0 then
       callback(nil, Jira.cleanError(result))
       return
@@ -821,8 +1039,7 @@ function Jira.createIssue(summary, issueType, assignee, customFields, callback)
     t = "Task"
   end
 
-  local argv = {
-    Jira.binary(),
+  local args = {
     "issue",
     "create",
     "--type",
@@ -833,19 +1050,20 @@ function Jira.createIssue(summary, issueType, assignee, customFields, callback)
     "--raw",
   }
   if type(assignee) == "string" and noctalia.string.trim(assignee) ~= "" then
-    argv[#argv + 1] = "--assignee"
-    argv[#argv + 1] = noctalia.string.trim(assignee)
+    args[#args + 1] = "--assignee"
+    args[#args + 1] = noctalia.string.trim(assignee)
   end
   if type(customFields) == "table" then
     for fieldKey, fieldVal in pairs(customFields) do
       local k = noctalia.string.trim(tostring(fieldKey or ""))
       local v = noctalia.string.trim(tostring(fieldVal or ""))
       if k ~= "" and v ~= "" then
-        argv[#argv + 1] = "--custom"
-        argv[#argv + 1] = k .. "=" .. v
+        args[#args + 1] = "--custom"
+        args[#args + 1] = k .. "=" .. v
       end
     end
   end
+  local argv = Jira.argv(args)
 
   return noctalia.runAsync(argv, function(result)
     if result.exitCode ~= 0 then
@@ -873,13 +1091,12 @@ function Jira.addIssueToSprint(sprintId, issueKey, callback)
     return false
   end
 
-  local argv = {
-    Jira.binary(),
+  local argv = Jira.argv({
     "sprint",
     "add",
     tostring(sprintId),
     tostring(issueKey),
-  }
+  })
 
   return noctalia.runAsync(argv, function(result)
     if result.exitCode ~= 0 then
@@ -927,15 +1144,14 @@ function Jira.setIssueTeam(key, teamId, callback)
     customKey = noctalia.string.trim(customKey)
   end
 
-  local argv = {
-    Jira.binary(),
+  local argv = Jira.argv({
     "issue",
     "edit",
     key,
     "--custom",
     customKey .. "=" .. id,
     "--no-input",
-  }
+  })
 
   return noctalia.runAsync(argv, function(result)
     if result.exitCode ~= 0 then
@@ -946,37 +1162,21 @@ function Jira.setIssueTeam(key, teamId, callback)
   end)
 end
 
-local function splitTabRuns(line)
-  local parts = {}
-  local pos = 1
-  local len = #line
-  while pos <= len do
-    local t1, t2 = string.find(line, "\t+", pos)
-    if t1 == nil then
-      parts[#parts + 1] = string.sub(line, pos)
-      break
-    end
-    parts[#parts + 1] = string.sub(line, pos, t1 - 1)
-    pos = t2 + 1
-  end
-  return parts
-end
-
 function Jira.listReleases(project, callback)
   if not Jira.isAvailable() then
     callback({}, nil)
     return false
   end
 
-  local argv = {
-    Jira.binary(),
+  local args = {
     "release",
     "list",
   }
   if type(project) == "string" and project ~= "" and project ~= "OTHER" then
-    argv[#argv + 1] = "-p"
-    argv[#argv + 1] = project
+    args[#args + 1] = "-p"
+    args[#args + 1] = project
   end
+  local argv = Jira.argv(args)
 
   return noctalia.runAsync(argv, function(result)
     if result.exitCode ~= 0 then
@@ -1026,8 +1226,7 @@ function Jira.setIssueRelease(key, currentReleases, newRelease, callback)
   end
 
   local target = noctalia.string.trim(tostring(newRelease or ""))
-  local argv = {
-    Jira.binary(),
+  local args = {
     "issue",
     "edit",
     key,
@@ -1043,8 +1242,8 @@ function Jira.setIssueRelease(key, currentReleases, newRelease, callback)
         if oldTrimmed == target then
           alreadyHasTarget = true
         else
-          argv[#argv + 1] = "--fix-version"
-          argv[#argv + 1] = "-" .. oldTrimmed
+          args[#args + 1] = "--fix-version"
+          args[#args + 1] = "-" .. oldTrimmed
           changed = true
         end
       end
@@ -1052,8 +1251,8 @@ function Jira.setIssueRelease(key, currentReleases, newRelease, callback)
   end
 
   if target ~= "" and not alreadyHasTarget then
-    argv[#argv + 1] = "--fix-version"
-    argv[#argv + 1] = target
+    args[#args + 1] = "--fix-version"
+    args[#args + 1] = target
     changed = true
   end
 
@@ -1061,6 +1260,8 @@ function Jira.setIssueRelease(key, currentReleases, newRelease, callback)
     callback(true, nil)
     return true
   end
+
+  local argv = Jira.argv(args)
 
   return noctalia.runAsync(argv, function(result)
     if result.exitCode ~= 0 then

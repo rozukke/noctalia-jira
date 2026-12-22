@@ -17,6 +17,27 @@ description_key = "settings.jira_bin.description"
 default         = "jira"
 
 [[setting]]
+key             = "jira_config"
+type            = "string"
+label_key       = "settings.jira_config.label"
+description_key = "settings.jira_config.description"
+default         = ""
+
+[[setting]]
+key             = "board_id"
+type            = "string"
+label_key       = "settings.board_id.label"
+description_key = "settings.board_id.description"
+default         = ""
+
+[[setting]]
+key             = "show_board_switcher"
+type            = "bool"
+label_key       = "settings.show_board_switcher.label"
+description_key = "settings.show_board_switcher.description"
+default         = false
+
+[[setting]]
 key             = "jql"
 type            = "string"
 label_key       = "settings.jql.label"

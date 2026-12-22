@@ -29,6 +29,9 @@ Configure under **Settings → Plugins → Jira** or `[plugin_settings."rozukke/
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `jira_bin` | `string` | `"jira"` | Command name or absolute path to `jira-cli`. |
+| `jira_config` | `string` | `""` | Optional base `jira-cli` config file path (defaults to `$JIRA_CONFIG_FILE` or `~/.config/.jira/.config.yml`). |
+| `board_id` | `string` | `""` | Optional Jira board ID override (writes a cached config copy under the plugin data dir without modifying your base config). |
+| `show_board_switcher` | `bool` | `false` | Show a board switcher dropdown in Board view populated via `jira board list`. |
 | `jql` | `string` | `"project IS NOT EMPTY AND assignee = currentUser()"` | Base JQL query used to fetch assigned tickets. |
 | `board_columns` | `string_list` | `["To Do", "In Progress", "In Review", "Done"]` | Ordered status names shown as columns in Board view. Extra statuses are appended automatically. |
 | `done_columns` | `string_list` | `["Done", "Closed", "Resolved", "Cancelled"]` | Status names treated as done-type and stacked vertically in the rightmost Kanban lane. |

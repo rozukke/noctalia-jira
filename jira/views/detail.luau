@@ -32,6 +32,15 @@ function Detail.render(issue, sprints, releases, teams, state, actions)
       flexGrow = 1,
     }),
     ui.button({
+      glyph = "copy",
+      text = tr("action.copy_key"),
+      variant = "outline",
+      controlSize = "sm",
+      onClick = function()
+        actions.copyKey(issue.key)
+      end,
+    }),
+    ui.button({
       glyph = "link",
       text = tr("action.copy_link"),
       variant = "outline",
